@@ -9,7 +9,6 @@ function getSupabaseClient(): SupabaseClient {
   if (clientInstance) return clientInstance;
 
   if (!supabaseUrl || !supabaseAnonKey) {
-    // Build-time fallback so static prerendering doesn't throw before env vars are read
     return createClient('https://placeholder.supabase.co', 'placeholder-anon-key', {
       auth: {
         persistSession: false,
@@ -51,9 +50,9 @@ export const PAIRS = [
   { key: 'US100_5M', label: 'US 100 5m', menuLabel: 'US 100 (5m)' },
   { key: 'UK100_30M', label: 'UK 100 30m', menuLabel: 'UK 100 (30m)' },
   { key: 'US100_30M', label: 'US 100 30m', menuLabel: 'US 100 (30m)' },
-  { key: 'ETH', label: 'ETH', menuLabel: 'ETH' },
-  { key: 'US30', label: 'US30', menuLabel: 'US30' },
-  { key: 'GER40', label: 'GER40', menuLabel: 'GER40' },
   { key: 'GOLD', label: 'GOLD', menuLabel: 'GOLD' },
   { key: 'BTC', label: 'BTC', menuLabel: 'BTC' },
+  { key: 'ETH', label: 'Ethereum', menuLabel: 'Ethereum' },
+  { key: 'US30', label: 'US30', menuLabel: 'US30' },
+  { key: 'GER40', label: 'GER40', menuLabel: 'GER40' },
 ] as const;

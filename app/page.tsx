@@ -637,6 +637,7 @@ export default function MainDashboard() {
               </div>
 
               <nav className="space-y-1 text-xs">
+                {/* 1. Pair Accounts */}
                 <button
                   onClick={() => {
                     setActiveView('accounts');
@@ -652,33 +653,7 @@ export default function MainDashboard() {
                   Pair Accounts
                 </button>
 
-                <button
-                  onClick={() => {
-                    setActiveView('combined');
-                    setMenuOpen(false);
-                  }}
-                  className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left font-medium ${
-                    activeView === 'combined'
-                      ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                      : 'text-zinc-300 hover:bg-zinc-900'
-                  }`}
-                >
-                  <BarChart3 className="w-4 h-4" />
-                  Combined Status
-                </button>
-
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setEditName(fullName);
-                    setProfileOpen(true);
-                  }}
-                  className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left font-medium text-zinc-300 hover:bg-zinc-900"
-                >
-                  <UserCircle2 className="w-4 h-4" />
-                  Profile & Password
-                </button>
-
+                {/* 2. Separate Pair Data */}
                 <p className="pt-3 pb-1 px-3 text-[10px] uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
                   <Layers className="w-3 h-3" />
                   Separate Pair Data
@@ -701,8 +676,25 @@ export default function MainDashboard() {
                   </button>
                 ))}
 
-                {isAdmin && (
-                  <div className="pt-3 mt-3 border-t border-zinc-800">
+                {/* 3. Combined Status */}
+                <div className="pt-2 mt-2 border-t border-zinc-800 space-y-1">
+                  <button
+                    onClick={() => {
+                      setActiveView('combined');
+                      setMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left font-medium ${
+                      activeView === 'combined'
+                        ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                        : 'text-zinc-300 hover:bg-zinc-900'
+                    }`}
+                  >
+                    <BarChart3 className="w-4 h-4" />
+                    Combined Status
+                  </button>
+
+                  {/* 4. Switch to Admin Panel (allowlisted admins only) */}
+                  {isAdmin && (
                     <Link
                       href="/admin"
                       onClick={() => setMenuOpen(false)}
@@ -711,8 +703,21 @@ export default function MainDashboard() {
                       <Shield className="w-4 h-4" />
                       Switch to Admin Panel
                     </Link>
-                  </div>
-                )}
+                  )}
+
+                  {/* 5. Profile & Password */}
+                  <button
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setEditName(fullName);
+                      setProfileOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left font-medium text-zinc-300 hover:bg-zinc-900"
+                  >
+                    <UserCircle2 className="w-4 h-4" />
+                    Profile & Password
+                  </button>
+                </div>
               </nav>
             </div>
 
@@ -773,7 +778,7 @@ export default function MainDashboard() {
               <div>
                 <h2 className="text-lg sm:text-xl font-bold">Your Pair Accounts</h2>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Each account tracks one dedicated pair. Open Menu for Combined Status & separate pair data.
+                  Each account tracks one dedicated pair. Open Menu for Separate Pair Data & Combined Status.
                 </p>
               </div>
               <button
