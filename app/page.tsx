@@ -37,7 +37,6 @@ export default function MainDashboard() {
   const [trades, setTrades] = useState<Trade[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Create Account Modal
   const [showModal, setShowModal] = useState(false);
   const [accountName, setAccountName] = useState('Account 1');
   const [accountSize, setAccountSize] = useState<number>(5000);
@@ -54,7 +53,6 @@ export default function MainDashboard() {
 
     setUserEmail(session.user.email || '');
 
-    // Check Admin Role
     const { data: profile } = await supabase
       .from('profiles')
       .select('role')
@@ -65,7 +63,6 @@ export default function MainDashboard() {
       setIsAdmin(true);
     }
 
-    // Fetch Accounts
     const { data: accData } = await supabase
       .from('trading_accounts')
       .select('*')
@@ -76,7 +73,6 @@ export default function MainDashboard() {
     setAccounts(loadedAccounts);
     setAccountName(`Account ${loadedAccounts.length + 1}`);
 
-    // Fetch All User Trades for live PnL calculation
     const { data: tradeData } = await supabase
       .from('trades')
       .select('*')
@@ -176,7 +172,6 @@ export default function MainDashboard() {
 
   return (
     <div className="min-h-screen bg-[#09090b] text-white flex flex-col">
-      {/* Top Navbar */}
       <header className="border-b border-zinc-800 bg-[#111114] px-4 py-3 flex items-center justify-between sticky top-0 z-20">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center">
@@ -208,13 +203,12 @@ export default function MainDashboard() {
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="flex-1 w-full max-w-5xl mx-auto p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <div>
             <h2 className="text-xl font-bold">Trading Accounts</h2>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Select an account to open its 7-pair journal or create a new one.
+              Select an account to open its 9-pair journal or create a new one.
             </p>
           </div>
 
@@ -242,7 +236,6 @@ export default function MainDashboard() {
           </div>
         </div>
 
-        {/* Accounts Grid */}
         {accounts.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-zinc-800 bg-[#111114] p-10 text-center">
             <Wallet className="w-10 h-10 text-zinc-600 mx-auto mb-3" />
@@ -321,7 +314,6 @@ export default function MainDashboard() {
         )}
       </main>
 
-      {/* Create Account Modal */}
       {showModal && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#111114] p-6 shadow-2xl">
@@ -377,7 +369,6 @@ export default function MainDashboard() {
         </div>
       )}
 
-      {/* Footer */}
       <footer className="py-4 text-center text-xs font-medium tracking-wide text-zinc-200 border-t border-zinc-900">
         Created by Mahesh Dhakad
       </footer>

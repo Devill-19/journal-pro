@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { startOfWeek, endOfWeek, addWeeks, format, parseISO } from 'date-fns';
+import { startOfWeek, endOfWeek, addWeeks, format } from 'date-fns';
 
 interface Account {
   id: string;
@@ -45,7 +45,7 @@ interface Trade {
   created_at: string;
 }
 
-type ActiveTab = 'dashboard' | 'combined' | string; // string = pair key
+type ActiveTab = 'dashboard' | 'combined' | string;
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -67,29 +67,22 @@ export default function AccountJournalPage() {
   const [trades, setTrades] = useState<Trade[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Navigation & Mobile Drawer
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
-
-  // Weekly Pagination (0 = current/latest week, 1 = 1 week older, etc.)
   const [weekOffset, setWeekOffset] = useState(0);
-
-  // Toast Popup
   const [toast, setToast] = useState<string | null>(null);
 
-  // Write Journal Modal
   const [journalOpen, setJournalOpen] = useState(false);
   const [selectedPair, setSelectedPair] = useState<string>('UK100_5M');
   const [tradeDate, setTradeDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [side, setSide] = useState<'Buy' | 'Sell'>('Buy');
-  const [riskAmount, setRiskAmount] = useState<string>('25');
+  const [riskAmount, setRiskAmount] = useState<string>('');
   const [rrRatio, setRrRatio] = useState<string>('1:2');
   const [result, setResult] = useState<'TP' | 'SL' | 'CTC'>('TP');
-  const [pnlAmount, setPnlAmount] = useState<string>('50');
+  const [pnlAmount, setPnlAmount] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [saving, setSaving] = useState(false);
 
-  // PDF Date Range Modal
   const [pdfOpen, setPdfOpen] = useState(false);
   const [pdfScope, setPdfScope] = useState<'combined' | string>('combined');
   const [fromDate, setFromDate] = useState<string>(() => {
@@ -178,7 +171,6 @@ export default function AccountJournalPage() {
         throw new Error('Please enter valid decimal numbers for Risk and PnL.');
       }
 
-      // Normalize sign if user entered positive SL or negative TP
       if (result === 'SL' && parsedPnl > 0) parsedPnl = -parsedPnl;
       if (result === 'TP' && parsedPnl < 0) parsedPnl = Math.abs(parsedPnl);
       if (result === 'CTC') parsedPnl = 0;
@@ -218,7 +210,6 @@ export default function AccountJournalPage() {
     await loadAccountData();
   };
 
-  // Stats Calculations
   const calcStats = useCallback(
     (list: Trade[]) => {
       const size = account?.account_size || 5000;
@@ -239,7 +230,6 @@ export default function AccountJournalPage() {
 
   const combinedStats = useMemo(() => calcStats(trades), [calcStats, trades]);
 
-  // Weekly range (Monday to Friday)
   const currentWeekBounds = useMemo(() => {
     const base = addWeeks(new Date(), -weekOffset);
     const mon = startOfWeek(base, { weekStartsOn: 1 });
@@ -254,7 +244,6 @@ export default function AccountJournalPage() {
 
   const activePairObj = PAIRS.find((p) => p.key === activeTab);
 
-  // Pair trades in Descending order for UI, filtered by Mon-Fri week
   const weeklyPairTrades = useMemo(() => {
     if (!activePairObj) return [];
     return trades
@@ -270,7 +259,6 @@ export default function AccountJournalPage() {
       });
   }, [activePairObj, trades, currentWeekBounds]);
 
-  // PDF Export (Summary Top + Ascending Table Below)
   const handleExportPDF = () => {
     if (!account) return;
     const filtered = trades
@@ -288,7 +276,7 @@ export default function AccountJournalPage() {
     const doc = new jsPDF();
     const scopeLabel =
       pdfScope === 'combined'
-        ? 'Combined (All 7 Pairs)'
+        ? `Combined (All ${PAIRS.length} Pairs)`
         : PAIRS.find((p) => p.key === pdfScope)?.label || pdfScope;
 
     doc.setFontSize(16);
@@ -296,7 +284,6 @@ export default function AccountJournalPage() {
     doc.setFontSize(10);
     doc.text(`Scope: ${scopeLabel} | Range: ${fromDate} to ${toDate}`, 14, 23);
 
-    // Summary Section
     autoTable(doc, {
       startY: 28,
       head: [['Initial Size', 'Equity', 'Net PnL', 'Return %', 'Total Risk', 'Win / Loss / CTC', 'Win Rate']],
@@ -311,7 +298,6 @@ export default function AccountJournalPage() {
       ]],
     });
 
-    // Trades Table (Ascending Order)
     const afterSummary = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 50;
     autoTable(doc, {
       startY: afterSummary + 8,
@@ -349,7 +335,6 @@ export default function AccountJournalPage() {
 
   return (
     <div className="min-h-screen bg-[#09090b] text-white flex flex-col">
-      {/* Toast Popup */}
       {toast && (
         <div className="fixed top-4 right-4 z-[70] flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/90 px-4 py-3 text-xs font-semibold text-emerald-300 shadow-2xl">
           <CheckCircle2 className="w-4 h-4 text-emerald-400" />
@@ -357,7 +342,6 @@ export default function AccountJournalPage() {
         </div>
       )}
 
-      {/* Top Header with Mobile Menu Button */}
       <header className="sticky top-0 z-30 border-b border-zinc-800 bg-[#111114] px-3 sm:px-5 py-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
@@ -401,7 +385,6 @@ export default function AccountJournalPage() {
         </button>
       </header>
 
-      {/* Slide-out Mobile/Desktop Menu Drawer */}
       {menuOpen && (
         <div className="fixed inset-0 z-50 flex">
           <div className="fixed inset-0 bg-black/70" onClick={() => setMenuOpen(false)} />
@@ -430,7 +413,7 @@ export default function AccountJournalPage() {
                   }`}
                 >
                   <LayoutGrid className="w-4 h-4" />
-                  Dashboard (All 7 Pairs)
+                  Dashboard (All {PAIRS.length} Pairs)
                 </button>
 
                 <p className="pt-3 pb-1 px-3 text-[10px] uppercase tracking-wider text-zinc-500">
@@ -505,12 +488,11 @@ export default function AccountJournalPage() {
         </div>
       )}
 
-      {/* Main Content */}
       <main className="flex-1 w-full max-w-5xl mx-auto p-4 sm:p-6">
         {activeTab === 'dashboard' && (
           <>
             <div className="mb-5">
-              <h2 className="text-xl font-bold">7-Pair Journal Dashboard</h2>
+              <h2 className="text-xl font-bold">{PAIRS.length}-Pair Journal Dashboard</h2>
               <p className="text-xs text-zinc-400">
                 Click “Write a Journal” on any pair to log a trade directly.
               </p>
@@ -566,7 +548,7 @@ export default function AccountJournalPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-xl font-bold">Combined Status</h2>
-                <p className="text-xs text-zinc-400">Real-time performance across all 7 pairs.</p>
+                <p className="text-xs text-zinc-400">Real-time performance across all {PAIRS.length} pairs.</p>
               </div>
               <button
                 onClick={() => {
@@ -639,7 +621,6 @@ export default function AccountJournalPage() {
               </div>
             </div>
 
-            {/* Weekly Pagination Bar */}
             <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-[#111114] px-4 py-2.5 text-xs">
               <button
                 onClick={() => setWeekOffset((w) => w + 1)}
@@ -659,7 +640,6 @@ export default function AccountJournalPage() {
               </button>
             </div>
 
-            {/* Trades Table */}
             <div className="overflow-x-auto rounded-2xl border border-zinc-800 bg-[#111114]">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-zinc-800 bg-zinc-900/70 text-zinc-400">
@@ -726,7 +706,6 @@ export default function AccountJournalPage() {
         )}
       </main>
 
-      {/* Write Journal Modal */}
       {journalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#111114] p-5 sm:p-6 shadow-2xl my-auto">
@@ -855,7 +834,6 @@ export default function AccountJournalPage() {
         </div>
       )}
 
-      {/* PDF Export Modal */}
       {pdfOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-[#111114] p-5 shadow-2xl">
@@ -874,7 +852,7 @@ export default function AccountJournalPage() {
                   onChange={(e) => setPdfScope(e.target.value)}
                   className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-white"
                 >
-                  <option value="combined">Combined (All 7 Pairs)</option>
+                  <option value="combined">Combined (All {PAIRS.length} Pairs)</option>
                   {PAIRS.map((p) => (
                     <option key={p.key} value={p.key}>
                       {p.menuLabel}
@@ -913,7 +891,6 @@ export default function AccountJournalPage() {
         </div>
       )}
 
-      {/* Footer */}
       <footer className="py-4 text-center text-xs font-medium tracking-wide text-zinc-200 border-t border-zinc-900">
         Created by Mahesh Dhakad
       </footer>

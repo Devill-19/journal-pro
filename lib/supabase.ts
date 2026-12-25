@@ -13,6 +13,8 @@ export const PAIRS = [
   { key: 'ETH', label: 'Ethereum', menuLabel: 'Ethereum Data' },
   { key: 'US30', label: 'US 30', menuLabel: 'US 30 Data' },
   { key: 'GER40', label: 'GER 40', menuLabel: 'GER 40 Data' },
+  { key: 'GOLD', label: 'Gold', menuLabel: 'Gold Data' },
+  { key: 'BTC', label: 'BTC', menuLabel: 'BTC Data' },
 ] as const;
 
 export const RR_OPTIONS = [

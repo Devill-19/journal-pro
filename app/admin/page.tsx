@@ -108,7 +108,6 @@ export default function AdminPanelPage() {
 
   return (
     <div className="min-h-screen bg-[#09090b] text-white flex flex-col">
-      {/* Header */}
       <header className="sticky top-0 z-20 border-b border-zinc-800 bg-[#111114] px-4 py-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-3">
           <Link
@@ -146,7 +145,6 @@ export default function AdminPanelPage() {
       </header>
 
       <main className="flex-1 w-full max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
-        {/* Top Stats */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4 flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-emerald-500/10 flex items-center justify-center">
@@ -179,7 +177,6 @@ export default function AdminPanelPage() {
           </div>
         </div>
 
-        {/* Users Table */}
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-bold">Registered Users</h2>
@@ -246,7 +243,6 @@ export default function AdminPanelPage() {
           </div>
         </section>
 
-        {/* Recent Trades Across All Users */}
         <section className="space-y-3">
           <h2 className="text-lg font-bold">All Recent Journal Entries</h2>
           <div className="overflow-x-auto rounded-2xl border border-zinc-800 bg-[#111114]">
