@@ -1,23 +1,20 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { Suspense, useEffect, useState, useCallback, useMemo } from 'react';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { supabase, PAIRS, RR_OPTIONS } from '@/lib/supabase';
+import DarkDateInput from '@/components/DarkDateInput';
 import {
-  Menu,
-  X,
   ArrowLeft,
   PenSquare,
   Download,
-  BarChart3,
-  LayoutGrid,
   ChevronLeft,
   ChevronRight,
   CheckCircle2,
-  Shield,
-  LogOut,
   Trash2,
+  Pencil,
+  X,
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -45,7 +42,16 @@ interface Trade {
   created_at: string;
 }
 
-type ActiveTab = 'dashboard' | 'combined' | string;
+interface DailyRow {
+  date: string;
+  day: string;
+  count: number;
+  tp: number;
+  sl: number;
+  ctc: number;
+  risk: number;
+  pnl: number;
+}
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -56,25 +62,37 @@ function getDayFromDate(dateStr: string): string {
   return DAYS[dt.getUTCDay()] || 'Monday';
 }
 
-export default function AccountJournalPage() {
+function compareTradesDesc(a: Trade, b: Trade): number {
+  if (b.trade_date !== a.trade_date) return b.trade_date.localeCompare(a.trade_date);
+  if (b.created_at !== a.created_at) return b.created_at.localeCompare(a.created_at);
+  return b.id.localeCompare(a.id);
+}
+
+function compareTradesAsc(a: Trade, b: Trade): number {
+  if (a.trade_date !== b.trade_date) return a.trade_date.localeCompare(b.trade_date);
+  if (a.created_at !== b.created_at) return a.created_at.localeCompare(b.created_at);
+  return a.id.localeCompare(b.id);
+}
+
+function SinglePairAccountContent() {
   const params = useParams<{ id: string }>();
+  const searchParams = useSearchParams();
   const router = useRouter();
   const accountId = params?.id;
+  const isDailyView = searchParams?.get('view') === 'daily';
+  const shouldOpenWrite = searchParams?.get('write') === '1';
 
-  const [userEmail, setUserEmail] = useState('');
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [userId, setUserId] = useState('');
   const [account, setAccount] = useState<Account | null>(null);
   const [trades, setTrades] = useState<Trade[]>([]);
   const [loading, setLoading] = useState(true);
-
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [weekOffset, setWeekOffset] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Journal Modal (Create + Edit)
   const [journalOpen, setJournalOpen] = useState(false);
-  const [selectedPair, setSelectedPair] = useState<string>('UK100_5M');
-  const [tradeDate, setTradeDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [editingTradeId, setEditingTradeId] = useState<string | null>(null);
+  const [tradeDate, setTradeDate] = useState<string>('');
   const [side, setSide] = useState<'Buy' | 'Sell'>('Buy');
   const [riskAmount, setRiskAmount] = useState<string>('');
   const [rrRatio, setRrRatio] = useState<string>('1:2');
@@ -83,69 +101,19 @@ export default function AccountJournalPage() {
   const [notes, setNotes] = useState<string>('');
   const [saving, setSaving] = useState(false);
 
+  // PDF Modal
   const [pdfOpen, setPdfOpen] = useState(false);
-  const [pdfScope, setPdfScope] = useState<'combined' | string>('combined');
-  const [fromDate, setFromDate] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 30);
-    return d.toISOString().slice(0, 10);
-  });
-  const [toDate, setToDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [fromDate, setFromDate] = useState<string>('');
+  const [toDate, setToDate] = useState<string>('');
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3000);
-  };
+    setTimeout(() => setToast(null), 2500);
+  }, []);
 
-  const loadAccountData = useCallback(async () => {
-    if (!accountId) return;
-    setLoading(true);
-
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) {
-      router.push('/login');
-      return;
-    }
-    setUserEmail(session.user.email || '');
-
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', session.user.id)
-      .single();
-    if (profile?.role === 'admin') setIsAdmin(true);
-
-    const { data: accData, error: accErr } = await supabase
-      .from('trading_accounts')
-      .select('*')
-      .eq('id', accountId)
-      .single();
-
-    if (accErr || !accData) {
-      router.push('/');
-      return;
-    }
-    setAccount(accData);
-
-    const { data: tradeData } = await supabase
-      .from('trades')
-      .select('*')
-      .eq('account_id', accountId)
-      .order('trade_date', { ascending: false })
-      .order('created_at', { ascending: false });
-
-    setTrades((tradeData as Trade[]) || []);
-    setLoading(false);
-  }, [accountId, router]);
-
-  useEffect(() => {
-    loadAccountData();
-  }, [loadAccountData]);
-
-  const openJournalModal = (pairKey: string) => {
-    setSelectedPair(pairKey);
-    const today = new Date().toISOString().slice(0, 10);
-    setTradeDate(today);
+  const openCreateModal = useCallback(() => {
+    setEditingTradeId(null);
+    setTradeDate(new Date().toISOString().slice(0, 10));
     setSide('Buy');
     setRiskAmount('');
     setRrRatio('1:2');
@@ -153,17 +121,125 @@ export default function AccountJournalPage() {
     setPnlAmount('');
     setNotes('');
     setJournalOpen(true);
-  };
+  }, []);
+
+  const openEditModal = useCallback((trade: Trade) => {
+    setEditingTradeId(trade.id);
+    setTradeDate(trade.trade_date);
+    setSide(trade.side);
+    setRiskAmount(String(trade.risk_amount));
+    setRrRatio(trade.rr_ratio);
+    setResult(trade.result);
+    setPnlAmount(String(Math.abs(Number(trade.pnl_amount || 0))));
+    setNotes(trade.notes || '');
+    setJournalOpen(true);
+  }, []);
+
+  const closeJournalModal = useCallback(() => {
+    setJournalOpen(false);
+    setEditingTradeId(null);
+  }, []);
+
+  const fetchAccountRows = useCallback(async (id: string, silent = false) => {
+    if (!silent) setLoading(true);
+    const [accRes, tradeRes] = await Promise.all([
+      supabase
+        .from('trading_accounts')
+        .select('id,user_id,account_name,account_size')
+        .eq('id', id)
+        .maybeSingle(),
+      supabase
+        .from('trades')
+        .select('id,account_id,pair,trade_date,trade_day,side,risk_amount,rr_ratio,result,pnl_amount,notes,created_at')
+        .eq('account_id', id),
+    ]);
+
+    if (!accRes.data) {
+      router.replace('/');
+      return;
+    }
+
+    setAccount(accRes.data as Account);
+    setTrades(((tradeRes.data as Trade[]) || []).sort(compareTradesDesc));
+    if (!silent) setLoading(false);
+  }, [router]);
+
+  useEffect(() => {
+    if (!accountId) return;
+    let active = true;
+
+    const init = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!active) return;
+
+      if (!session?.user) {
+        router.replace('/login');
+        return;
+      }
+
+      setUserId(session.user.id);
+      await fetchAccountRows(accountId, false);
+    };
+
+    init();
+    return () => {
+      active = false;
+    };
+  }, [accountId, router, fetchAccountRows]);
+
+  useEffect(() => {
+    const now = new Date();
+    const past = new Date();
+    past.setDate(now.getDate() - 30);
+    const todayStr = now.toISOString().slice(0, 10);
+    setTradeDate(todayStr);
+    setToDate(todayStr);
+    setFromDate(past.toISOString().slice(0, 10));
+  }, []);
+
+  useEffect(() => {
+    if (!loading && account && shouldOpenWrite) {
+      openCreateModal();
+    }
+  }, [loading, account, shouldOpenWrite, openCreateModal]);
+
+  const pairObj = useMemo(() => {
+    if (!account) return PAIRS[0];
+    return PAIRS.find((p) => p.key === account.account_name) || PAIRS[0];
+  }, [account]);
+
+  const dailyRows = useMemo<DailyRow[]>(() => {
+    const grouped = trades.reduce<Record<string, DailyRow>>((acc, t) => {
+      if (!acc[t.trade_date]) {
+        acc[t.trade_date] = {
+          date: t.trade_date,
+          day: t.trade_day,
+          count: 0,
+          tp: 0,
+          sl: 0,
+          ctc: 0,
+          risk: 0,
+          pnl: 0,
+        };
+      }
+      acc[t.trade_date].count += 1;
+      if (t.result === 'TP') acc[t.trade_date].tp += 1;
+      if (t.result === 'SL') acc[t.trade_date].sl += 1;
+      if (t.result === 'CTC') acc[t.trade_date].ctc += 1;
+      acc[t.trade_date].risk += Number(t.risk_amount || 0);
+      acc[t.trade_date].pnl += Number(t.pnl_amount || 0);
+      return acc;
+    }, {});
+
+    return Object.values(grouped).sort((a, b) => b.date.localeCompare(a.date));
+  }, [trades]);
 
   const handleSaveTrade = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!account) return;
+    if (!account || !userId) return;
     setSaving(true);
 
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return;
-
       const parsedRisk = parseFloat(riskAmount);
       let parsedPnl = parseFloat(pnlAmount);
 
@@ -175,27 +251,65 @@ export default function AccountJournalPage() {
       if (result === 'TP' && parsedPnl < 0) parsedPnl = Math.abs(parsedPnl);
       if (result === 'CTC') parsedPnl = 0;
 
-      const computedDay = getDayFromDate(tradeDate);
-
-      const { error } = await supabase.from('trades').insert({
-        user_id: session.user.id,
-        account_id: account.id,
-        pair: selectedPair,
-        trade_date: tradeDate,
-        trade_day: computedDay,
+      const effectiveDate = tradeDate || new Date().toISOString().slice(0, 10);
+      const baseFields = {
+        trade_date: effectiveDate,
+        trade_day: getDayFromDate(effectiveDate),
         side,
         risk_amount: parsedRisk,
         rr_ratio: rrRatio,
         result,
         pnl_amount: parsedPnl,
         notes: notes.trim() || null,
-      });
+      };
 
-      if (error) throw error;
+      if (editingTradeId) {
+        const { data, error } = await supabase
+          .from('trades')
+          .update(baseFields)
+          .eq('id', editingTradeId)
+          .select('id,account_id,pair,trade_date,trade_day,side,risk_amount,rr_ratio,result,pnl_amount,notes,created_at')
+          .single();
 
-      setJournalOpen(false);
-      showToast('Your entry saved successfully');
-      await loadAccountData();
+        if (error) throw error;
+
+        if (data) {
+          setTrades((prev) =>
+            prev.map((t) => (t.id === editingTradeId ? (data as Trade) : t)).sort(compareTradesDesc)
+          );
+        }
+
+        closeJournalModal();
+        showToast('Entry updated successfully');
+        fetchAccountRows(account.id, true);
+      } else {
+        const payload = {
+          user_id: userId,
+          account_id: account.id,
+          pair: pairObj.key,
+          ...baseFields,
+        };
+
+        const { data, error } = await supabase
+          .from('trades')
+          .insert(payload)
+          .select('id,account_id,pair,trade_date,trade_day,side,risk_amount,rr_ratio,result,pnl_amount,notes,created_at')
+          .single();
+
+        if (error) throw error;
+
+        if (data) {
+          setTrades((prev) => [data as Trade, ...prev].sort(compareTradesDesc));
+        }
+
+        closeJournalModal();
+        setRiskAmount('');
+        setPnlAmount('');
+        setNotes('');
+        setWeekOffset(0);
+        showToast('Your entry saved successfully');
+        fetchAccountRows(account.id, true);
+      }
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Failed to save trade');
     } finally {
@@ -205,30 +319,47 @@ export default function AccountJournalPage() {
 
   const handleDeleteTrade = async (tradeId: string) => {
     if (!confirm('Delete this trade entry?')) return;
-    await supabase.from('trades').delete().eq('id', tradeId);
+    const prevTrades = trades;
+    setTrades((cur) => cur.filter((t) => t.id !== tradeId));
+    const { error } = await supabase.from('trades').delete().eq('id', tradeId);
+    if (error) {
+      setTrades(prevTrades);
+      alert(error.message);
+      return;
+    }
     showToast('Trade deleted');
-    await loadAccountData();
   };
 
-  const calcStats = useCallback(
-    (list: Trade[]) => {
-      const size = account?.account_size || 5000;
-      const netPnl = list.reduce((acc, t) => acc + Number(t.pnl_amount || 0), 0);
-      const totalRisk = list.reduce((acc, t) => acc + Number(t.risk_amount || 0), 0);
-      const wins = list.filter((t) => t.result === 'TP').length;
-      const losses = list.filter((t) => t.result === 'SL').length;
-      const ctc = list.filter((t) => t.result === 'CTC').length;
-      const equity = size + netPnl;
-      const pnlPct = size > 0 ? (netPnl / size) * 100 : 0;
-      const riskPct = size > 0 ? (totalRisk / size) * 100 : 0;
-      const winRate = wins + losses > 0 ? (wins / (wins + losses)) * 100 : 0;
-
-      return { count: list.length, netPnl, totalRisk, wins, losses, ctc, equity, pnlPct, riskPct, winRate };
-    },
-    [account?.account_size]
-  );
-
-  const combinedStats = useMemo(() => calcStats(trades), [calcStats, trades]);
+  const stats = useMemo(() => {
+    const mainBalance = Number(account?.account_size || 5000);
+    const netPnl = trades.reduce((acc, t) => acc + Number(t.pnl_amount || 0), 0);
+    const totalRisk = trades.reduce((acc, t) => acc + Number(t.risk_amount || 0), 0);
+    const wins = trades.filter((t) => t.result === 'TP').length;
+    const losses = trades.filter((t) => t.result === 'SL').length;
+    const ctc = trades.filter((t) => t.result === 'CTC').length;
+    const total = trades.length;
+    const equity = mainBalance + netPnl;
+    const pnlPct = mainBalance > 0 ? (netPnl / mainBalance) * 100 : 0;
+    const riskPct = mainBalance > 0 ? (totalRisk / mainBalance) * 100 : 0;
+    const winRate = total > 0 ? (wins / total) * 100 : 0;
+    const slRate = total > 0 ? (losses / total) * 100 : 0;
+    const ctcRate = total > 0 ? (ctc / total) * 100 : 0;
+    return {
+      mainBalance,
+      count: total,
+      netPnl,
+      totalRisk,
+      wins,
+      losses,
+      ctc,
+      equity,
+      pnlPct,
+      riskPct,
+      winRate,
+      slRate,
+      ctcRate,
+    };
+  }, [account?.account_size, trades]);
 
   const currentWeekBounds = useMemo(() => {
     const base = addWeeks(new Date(), -weekOffset);
@@ -242,93 +373,106 @@ export default function AccountJournalPage() {
     };
   }, [weekOffset]);
 
-  const activePairObj = PAIRS.find((p) => p.key === activeTab);
-
-  const weeklyPairTrades = useMemo(() => {
-    if (!activePairObj) return [];
+  const weeklyTrades = useMemo(() => {
     return trades
-      .filter(
-        (t) =>
-          t.pair === activePairObj.key &&
-          t.trade_date >= currentWeekBounds.startStr &&
-          t.trade_date <= currentWeekBounds.endStr
-      )
-      .sort((a, b) => {
-        if (b.trade_date !== a.trade_date) return b.trade_date.localeCompare(a.trade_date);
-        return b.created_at.localeCompare(a.created_at);
-      });
-  }, [activePairObj, trades, currentWeekBounds]);
+      .filter((t) => t.trade_date >= currentWeekBounds.startStr && t.trade_date <= currentWeekBounds.endStr)
+      .sort(compareTradesDesc);
+  }, [trades, currentWeekBounds]);
 
   const handleExportPDF = () => {
     if (!account) return;
+    const effectiveFrom = fromDate || '1970-01-01';
+    const effectiveTo = toDate || new Date().toISOString().slice(0, 10);
+
     const filtered = trades
-      .filter((t) => {
-        const inDate = t.trade_date >= fromDate && t.trade_date <= toDate;
-        const inScope = pdfScope === 'combined' ? true : t.pair === pdfScope;
-        return inDate && inScope;
-      })
-      .sort((a, b) => {
-        if (a.trade_date !== b.trade_date) return a.trade_date.localeCompare(b.trade_date);
-        return a.created_at.localeCompare(b.created_at);
-      });
+      .filter((t) => t.trade_date >= effectiveFrom && t.trade_date <= effectiveTo)
+      .sort(compareTradesAsc);
 
-    const stats = calcStats(filtered);
-    const doc = new jsPDF();
-    const scopeLabel =
-      pdfScope === 'combined'
-        ? `Combined (All ${PAIRS.length} Pairs)`
-        : PAIRS.find((p) => p.key === pdfScope)?.label || pdfScope;
+    const mainBalance = Number(account.account_size || 0);
+    const total = filtered.length;
+    const netPnl = filtered.reduce((acc, t) => acc + Number(t.pnl_amount || 0), 0);
+    const totalRisk = filtered.reduce((acc, t) => acc + Number(t.risk_amount || 0), 0);
+    const wins = filtered.filter((t) => t.result === 'TP').length;
+    const losses = filtered.filter((t) => t.result === 'SL').length;
+    const ctc = filtered.filter((t) => t.result === 'CTC').length;
+    const equity = mainBalance + netPnl;
+    const pnlPct = mainBalance > 0 ? (netPnl / mainBalance) * 100 : 0;
+    const riskPct = mainBalance > 0 ? (totalRisk / mainBalance) * 100 : 0;
+    const winRate = total > 0 ? (wins / total) * 100 : 0;
+    const slRate = total > 0 ? (losses / total) * 100 : 0;
+    const ctcRate = total > 0 ? (ctc / total) * 100 : 0;
 
+    const doc = new jsPDF({ orientation: 'landscape' });
     doc.setFontSize(16);
-    doc.text(`journal-pro | ${account.account_name}`, 14, 16);
+    doc.text(`journal-pro | ${pairObj.label} (Main Balance: $${mainBalance.toLocaleString()})`, 14, 16);
     doc.setFontSize(10);
-    doc.text(`Scope: ${scopeLabel} | Range: ${fromDate} to ${toDate}`, 14, 23);
+    doc.text(`Range: ${effectiveFrom} to ${effectiveTo} (Ascending · % based on $${mainBalance.toLocaleString()} balance)`, 14, 23);
 
     autoTable(doc, {
       startY: 28,
-      head: [['Initial Size', 'Equity', 'Net PnL', 'Return %', 'Total Risk', 'Win / Loss / CTC', 'Win Rate']],
+      head: [
+        [
+          'Main Balance',
+          'Equity',
+          'Net PnL',
+          'PnL % (Bal)',
+          'Risk $',
+          'Risk % (Bal)',
+          'TP / SL / CTC',
+          'Win Rate',
+          'SL Rate',
+          'CTC Rate',
+        ],
+      ],
       body: [[
-        `$${account.account_size.toLocaleString()}`,
-        `$${stats.equity.toFixed(2)}`,
-        `${stats.netPnl >= 0 ? '+' : ''}$${stats.netPnl.toFixed(2)}`,
-        `${stats.pnlPct >= 0 ? '+' : ''}${stats.pnlPct.toFixed(2)}%`,
-        `$${stats.totalRisk.toFixed(2)}`,
-        `${stats.wins}W / ${stats.losses}L / ${stats.ctc}C`,
-        `${stats.winRate.toFixed(1)}%`,
+        `$${mainBalance.toLocaleString()}`,
+        `$${equity.toFixed(2)}`,
+        `${netPnl >= 0 ? '+' : ''}$${netPnl.toFixed(2)}`,
+        `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%`,
+        `$${totalRisk.toFixed(2)}`,
+        `${riskPct.toFixed(2)}%`,
+        `${wins} / ${losses} / ${ctc}`,
+        `${winRate.toFixed(1)}%`,
+        `${slRate.toFixed(1)}%`,
+        `${ctcRate.toFixed(1)}%`,
       ]],
     });
 
-    const afterSummary = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 50;
+    const afterSummary =
+      (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 52;
     autoTable(doc, {
       startY: afterSummary + 8,
-      head: [['#', 'Date', 'Day', 'Pair', 'Side', 'Risk $', 'RR', 'Result', 'PnL $']],
-      body: filtered.map((t, idx) => [
-        idx + 1,
-        t.trade_date,
-        t.trade_day.slice(0, 3),
-        t.pair,
-        t.side,
-        Number(t.risk_amount).toFixed(2),
-        t.rr_ratio,
-        t.result,
-        `${Number(t.pnl_amount) >= 0 ? '+' : ''}${Number(t.pnl_amount).toFixed(2)}`,
-      ]),
+      head: [['#', 'Date', 'Day', 'Side', 'Risk $', 'Risk %', 'RR', 'Result', 'PnL $', 'PnL %', 'Notes']],
+      body: filtered.map((t, idx) => {
+        const tRisk = Number(t.risk_amount || 0);
+        const tPnl = Number(t.pnl_amount || 0);
+        const tRiskPct = mainBalance > 0 ? (tRisk / mainBalance) * 100 : 0;
+        const tPnlPct = mainBalance > 0 ? (tPnl / mainBalance) * 100 : 0;
+        return [
+          idx + 1,
+          t.trade_date,
+          t.trade_day.slice(0, 3),
+          t.side,
+          tRisk.toFixed(2),
+          `${tRiskPct.toFixed(2)}%`,
+          t.rr_ratio,
+          t.result,
+          `${tPnl >= 0 ? '+' : ''}${tPnl.toFixed(2)}`,
+          `${tPnlPct >= 0 ? '+' : ''}${tPnlPct.toFixed(2)}%`,
+          t.notes || '-',
+        ];
+      }),
     });
 
-    doc.save(`journal-pro-${account.account_name.replace(/\s+/g, '-')}-${pdfScope}.pdf`);
+    doc.save(`journal-pro-${pairObj.key}-${effectiveFrom}-to-${effectiveTo}-asc.pdf`);
     setPdfOpen(false);
-    showToast('PDF exported successfully');
-  };
-
-  const handleLogout = async () => {
-    await supabase.auth.signOut();
-    router.push('/login');
+    showToast('Ascending PDF exported successfully');
   };
 
   if (loading) {
     return (
       <div className="min-h-screen bg-[#09090b] text-white flex items-center justify-center text-sm text-zinc-400">
-        Loading account workspace...
+        Loading {pairObj.label} journal...
       </div>
     );
   }
@@ -342,381 +486,309 @@ export default function AccountJournalPage() {
         </div>
       )}
 
-      <header className="sticky top-0 z-30 border-b border-zinc-800 bg-[#111114] px-3 sm:px-5 py-3 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            onClick={() => setMenuOpen(true)}
-            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-200 hover:border-emerald-500/50"
-            aria-label="Open menu"
+      <header className="sticky top-0 z-30 border-b border-zinc-800 bg-[#111114] px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <Link
+            href="/"
+            prefetch
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-emerald-500/50 shrink-0"
           >
-            <Menu className="w-5 h-5" />
-          </button>
-
-          <Link href="/" className="text-zinc-400 hover:text-white p-1" title="All Accounts">
             <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">Dashboard</span>
           </Link>
 
           <div className="truncate">
             <h1 className="text-sm sm:text-base font-bold truncate">
-              {account?.account_name}{' '}
+              {pairObj.label}{' '}
               <span className="text-emerald-400 font-semibold">
-                (${account?.account_size.toLocaleString()} USD)
+                (${stats.mainBalance.toLocaleString()} USD)
               </span>
             </h1>
-            <p className="text-[11px] text-zinc-400 truncate">
-              Equity: <strong className="text-white">${combinedStats.equity.toFixed(2)}</strong> ·{' '}
-              <span className={combinedStats.netPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}>
-                {combinedStats.netPnl >= 0 ? '+' : ''}
-                {combinedStats.pnlPct.toFixed(2)}%
+            <p className="text-[10px] sm:text-[11px] text-zinc-400 truncate">
+              Equity: <strong className="text-white">${stats.equity.toFixed(2)}</strong> · Bal PnL:{' '}
+              <span className={stats.netPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+                {stats.netPnl >= 0 ? '+' : ''}
+                {stats.pnlPct.toFixed(2)}%
               </span>
             </p>
           </div>
         </div>
 
-        <button
-          onClick={() => {
-            setPdfScope(activePairObj ? activePairObj.key : 'combined');
-            setPdfOpen(true);
-          }}
-          className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-black hover:bg-emerald-400 shrink-0"
-        >
-          <Download className="w-3.5 h-3.5" />
-          PDF
-        </button>
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <Link
+            href={isDailyView ? `/account/${accountId}` : `/account/${accountId}?view=daily`}
+            prefetch
+            className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 sm:px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+          >
+            {isDailyView ? 'Weekly' : 'Daily'}
+          </Link>
+          <button
+            onClick={openCreateModal}
+            className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-black hover:bg-emerald-400"
+          >
+            <PenSquare className="w-3.5 h-3.5" />
+            Write
+          </button>
+          <button
+            onClick={() => setPdfOpen(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 sm:px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">PDF</span>
+          </button>
+        </div>
       </header>
 
-      {menuOpen && (
-        <div className="fixed inset-0 z-50 flex">
-          <div className="fixed inset-0 bg-black/70" onClick={() => setMenuOpen(false)} />
-          <aside className="relative z-10 w-72 max-w-[85vw] bg-[#111114] border-r border-zinc-800 h-full flex flex-col justify-between p-4 overflow-y-auto">
-            <div>
-              <div className="flex items-center justify-between pb-3 mb-3 border-b border-zinc-800">
-                <div>
-                  <p className="text-sm font-bold text-white">journal-pro Menu</p>
-                  <p className="text-[11px] text-zinc-400 truncate">{userEmail}</p>
-                </div>
-                <button onClick={() => setMenuOpen(false)} className="text-zinc-400 hover:text-white">
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <nav className="space-y-1 text-xs">
-                <button
-                  onClick={() => {
-                    setActiveTab('dashboard');
-                    setMenuOpen(false);
-                  }}
-                  className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left font-medium ${
-                    activeTab === 'dashboard'
-                      ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                      : 'text-zinc-300 hover:bg-zinc-900'
-                  }`}
-                >
-                  <LayoutGrid className="w-4 h-4" />
-                  Dashboard (All {PAIRS.length} Pairs)
-                </button>
-
-                <p className="pt-3 pb-1 px-3 text-[10px] uppercase tracking-wider text-zinc-500">
-                  Separate Pair Data
-                </p>
-
-                {PAIRS.map((p) => (
-                  <button
-                    key={p.key}
-                    onClick={() => {
-                      setActiveTab(p.key);
-                      setWeekOffset(0);
-                      setMenuOpen(false);
-                    }}
-                    className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-left ${
-                      activeTab === p.key
-                        ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold'
-                        : 'text-zinc-300 hover:bg-zinc-900'
-                    }`}
-                  >
-                    <span>{p.menuLabel}</span>
-                  </button>
-                ))}
-
-                <p className="pt-3 pb-1 px-3 text-[10px] uppercase tracking-wider text-zinc-500">
-                  Analytics & Admin
-                </p>
-
-                <button
-                  onClick={() => {
-                    setActiveTab('combined');
-                    setMenuOpen(false);
-                  }}
-                  className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left font-medium ${
-                    activeTab === 'combined'
-                      ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                      : 'text-zinc-300 hover:bg-zinc-900'
-                  }`}
-                >
-                  <BarChart3 className="w-4 h-4" />
-                  Combined Status
-                </button>
-
-                {isAdmin && (
-                  <Link
-                    href="/admin"
-                    className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-amber-400 hover:bg-amber-500/10 border border-amber-500/20 mt-2"
-                  >
-                    <Shield className="w-4 h-4" />
-                    Admin Panel
-                  </Link>
-                )}
-              </nav>
-            </div>
-
-            <div className="pt-4 border-t border-zinc-800 space-y-2">
-              <Link
-                href="/"
-                className="block w-full text-center rounded-lg bg-zinc-900 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
-              >
-                Switch Account
-              </Link>
-              <button
-                onClick={handleLogout}
-                className="w-full flex items-center justify-center gap-1.5 rounded-lg border border-red-500/20 bg-red-500/10 py-2 text-xs text-red-400 hover:bg-red-500/20"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Logout
-              </button>
-            </div>
-          </aside>
+      <main className="flex-1 w-full max-w-5xl mx-auto p-3.5 sm:p-6 space-y-4 sm:space-y-5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+          <div className="rounded-xl border border-zinc-800 bg-[#111114] p-3.5 sm:p-4">
+            <p className="text-[11px] text-zinc-400">Live Equity</p>
+            <p className="text-base sm:text-lg font-bold text-white truncate">${stats.equity.toFixed(2)}</p>
+            <p className="text-[10px] text-zinc-500 mt-0.5">Bal: ${stats.mainBalance.toLocaleString()}</p>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-[#111114] p-3.5 sm:p-4">
+            <p className="text-[11px] text-zinc-400">Net PnL (% of Bal)</p>
+            <p className={`text-sm sm:text-lg font-bold truncate ${stats.netPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+              {stats.netPnl >= 0 ? '+' : ''}${stats.netPnl.toFixed(2)} ({stats.pnlPct.toFixed(2)}%)
+            </p>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-[#111114] p-3.5 sm:p-4">
+            <p className="text-[11px] text-zinc-400">Total Risk (% of Bal)</p>
+            <p className="text-sm sm:text-lg font-bold text-amber-400 truncate">
+              ${stats.totalRisk.toFixed(2)} ({stats.riskPct.toFixed(2)}%)
+            </p>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-[#111114] p-3.5 sm:p-4">
+            <p className="text-[11px] text-zinc-400">Rates (Win / SL / CTC)</p>
+            <p className="text-xs sm:text-sm font-bold">
+              <span className="text-emerald-400">W {stats.winRate.toFixed(1)}%</span> ·{' '}
+              <span className="text-red-400">SL {stats.slRate.toFixed(1)}%</span> ·{' '}
+              <span className="text-zinc-300">CTC {stats.ctcRate.toFixed(1)}%</span>
+            </p>
+            <p className="text-[10px] text-zinc-500 mt-0.5">
+              {stats.wins} TP / {stats.losses} SL / {stats.ctc} CTC
+            </p>
+          </div>
         </div>
-      )}
 
-      <main className="flex-1 w-full max-w-5xl mx-auto p-4 sm:p-6">
-        {activeTab === 'dashboard' && (
-          <>
-            <div className="mb-5">
-              <h2 className="text-xl font-bold">{PAIRS.length}-Pair Journal Dashboard</h2>
-              <p className="text-xs text-zinc-400">
-                Click “Write a Journal” on any pair to log a trade directly.
-              </p>
+        {trades.length > 0 && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                LATEST ENTRY
+              </span>
+              <span className="font-semibold text-white">{trades[0].trade_date}</span>
+              <span className="text-zinc-400">{trades[0].trade_day.slice(0, 3)}</span>
+              <span className="text-zinc-300">{trades[0].side}</span>
+              <span className="font-semibold">{trades[0].result}</span>
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {PAIRS.map((pair) => {
-                const pairTrades = trades.filter((t) => t.pair === pair.key);
-                const s = calcStats(pairTrades);
-                return (
-                  <div
-                    key={pair.key}
-                    className="rounded-2xl border border-zinc-800 bg-[#111114] p-4 flex flex-col justify-between hover:border-zinc-700"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <h3 className="text-base font-bold text-white">{pair.label}</h3>
-                        <span className="text-[11px] text-zinc-400">{pairTrades.length} trades</span>
-                      </div>
-                      <p className={`text-sm font-bold mb-3 ${s.netPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                        {s.netPnl >= 0 ? '+' : ''}${s.netPnl.toFixed(2)} ({s.pnlPct >= 0 ? '+' : ''}
-                        {s.pnlPct.toFixed(2)}%)
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => openJournalModal(pair.key)}
-                        className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 py-2 text-xs font-semibold text-black hover:bg-emerald-400"
-                      >
-                        <PenSquare className="w-3.5 h-3.5" />
-                        Write a Journal
-                      </button>
-                      <button
-                        onClick={() => {
-                          setActiveTab(pair.key);
-                          setWeekOffset(0);
-                        }}
-                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
-                      >
-                        Data
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        )}
-
-        {activeTab === 'combined' && (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-xl font-bold">Combined Status</h2>
-                <p className="text-xs text-zinc-400">Real-time performance across all {PAIRS.length} pairs.</p>
-              </div>
-              <button
-                onClick={() => {
-                  setPdfScope('combined');
-                  setPdfOpen(true);
-                }}
-                className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-black hover:bg-emerald-400"
+            <div className="flex items-center gap-3">
+              <span
+                className={`font-bold ${
+                  Number(trades[0].pnl_amount) >= 0 ? 'text-emerald-400' : 'text-red-400'
+                }`}
               >
-                <Download className="w-4 h-4" />
-                Export Combined PDF
+                {Number(trades[0].pnl_amount) >= 0 ? '+' : ''}${Number(trades[0].pnl_amount).toFixed(2)} (
+                {stats.mainBalance > 0
+                  ? `${Number(trades[0].pnl_amount) >= 0 ? '+' : ''}${((Number(trades[0].pnl_amount) / stats.mainBalance) * 100).toFixed(2)}%`
+                  : '0.00%'}
+                )
+              </span>
+              <button
+                onClick={() => openEditModal(trades[0])}
+                className="flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
+              >
+                <Pencil className="w-3 h-3" />
+                Edit
               </button>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4">
-                <p className="text-[11px] text-zinc-400">Live Equity</p>
-                <p className="text-lg font-bold text-white">${combinedStats.equity.toFixed(2)}</p>
-              </div>
-              <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4">
-                <p className="text-[11px] text-zinc-400">Net PnL (%)</p>
-                <p className={`text-lg font-bold ${combinedStats.netPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                  {combinedStats.netPnl >= 0 ? '+' : ''}${combinedStats.netPnl.toFixed(2)} ({combinedStats.pnlPct.toFixed(2)}%)
-                </p>
-              </div>
-              <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4">
-                <p className="text-[11px] text-zinc-400">Total Risk</p>
-                <p className="text-lg font-bold text-amber-400">
-                  ${combinedStats.totalRisk.toFixed(2)} ({combinedStats.riskPct.toFixed(2)}%)
-                </p>
-              </div>
-              <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4">
-                <p className="text-[11px] text-zinc-400">Win / Loss / CTC</p>
-                <p className="text-lg font-bold">
-                  <span className="text-emerald-400">{combinedStats.wins}W</span> /{' '}
-                  <span className="text-red-400">{combinedStats.losses}L</span> /{' '}
-                  <span className="text-zinc-300">{combinedStats.ctc}C</span>
-                </p>
-              </div>
             </div>
           </div>
         )}
 
-        {activePairObj && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+        {isDailyView ? (
+          <section className="rounded-2xl border border-zinc-800 bg-[#111114] p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-xl font-bold">{activePairObj.menuLabel}</h2>
-                <p className="text-xs text-zinc-400">
-                  Latest trades first (Descending) · Weekly Mon–Fri pages
-                </p>
+                <h2 className="text-base font-bold">Daily Entry Data ({pairObj.label})</h2>
+                <p className="text-xs text-zinc-400">Latest date on top · % based on ${stats.mainBalance.toLocaleString()} balance</p>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => openJournalModal(activePairObj.key)}
-                  className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-black hover:bg-emerald-400"
-                >
-                  <PenSquare className="w-4 h-4" />
-                  Write a Journal
-                </button>
-                <button
-                  onClick={() => {
-                    setPdfScope(activePairObj.key);
-                    setPdfOpen(true);
-                  }}
-                  className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
-                >
-                  <Download className="w-4 h-4" />
-                  Pair PDF
-                </button>
-              </div>
+              <button
+                onClick={openCreateModal}
+                className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-black hover:bg-emerald-400"
+              >
+                <PenSquare className="w-3.5 h-3.5" />
+                Write Entry
+              </button>
             </div>
 
-            <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-[#111114] px-4 py-2.5 text-xs">
-              <button
-                onClick={() => setWeekOffset((w) => w + 1)}
-                className="flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                Next (Older Week)
-              </button>
-              <span className="font-semibold text-emerald-400">{currentWeekBounds.label}</span>
+            <div className="overflow-x-auto rounded-xl border border-zinc-800">
+              <table className="w-full text-left text-xs min-w-[540px]">
+                <thead className="border-b border-zinc-800 bg-zinc-900/70 text-zinc-400">
+                  <tr>
+                    <th className="py-2.5 px-3">Date</th>
+                    <th className="py-2.5 px-3">Day</th>
+                    <th className="py-2.5 px-3">Trades</th>
+                    <th className="py-2.5 px-3">TP / SL / CTC</th>
+                    <th className="py-2.5 px-3">Risk $ (%)</th>
+                    <th className="py-2.5 px-3">Daily PnL $ (%)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {dailyRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-zinc-500">
+                        No daily entries logged for {pairObj.label} yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    dailyRows.map((row) => {
+                      const rPct = stats.mainBalance > 0 ? (row.risk / stats.mainBalance) * 100 : 0;
+                      const pPct = stats.mainBalance > 0 ? (row.pnl / stats.mainBalance) * 100 : 0;
+                      return (
+                        <tr key={row.date} className="hover:bg-zinc-900/40">
+                          <td className="py-2.5 px-3 font-medium">{row.date}</td>
+                          <td className="py-2.5 px-3 text-zinc-400">{row.day.slice(0, 3)}</td>
+                          <td className="py-2.5 px-3">{row.count}</td>
+                          <td className="py-2.5 px-3">
+                            <span className="text-emerald-400">{row.tp}</span> /{' '}
+                            <span className="text-red-400">{row.sl}</span> /{' '}
+                            <span className="text-zinc-300">{row.ctc}</span>
+                          </td>
+                          <td className="py-2.5 px-3">${row.risk.toFixed(2)} ({rPct.toFixed(2)}%)</td>
+                          <td className={`py-2.5 px-3 font-bold ${row.pnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                            {row.pnl >= 0 ? '+' : ''}${row.pnl.toFixed(2)} ({pPct >= 0 ? '+' : ''}{pPct.toFixed(2)}%)
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-[#111114] px-3 sm:px-4 py-2.5 text-xs">
               <button
                 disabled={weekOffset === 0}
                 onClick={() => setWeekOffset((w) => Math.max(0, w - 1))}
-                className="flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                className="flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 shrink-0"
               >
-                Prev (Newer Week)
+                <ChevronLeft className="w-4 h-4" />
+                Prev
+              </button>
+              <span className="font-semibold text-emerald-400 text-center truncate">{currentWeekBounds.label}</span>
+              <button
+                onClick={() => setWeekOffset((w) => w + 1)}
+                className="flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800 shrink-0"
+              >
+                Next
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
 
             <div className="overflow-x-auto rounded-2xl border border-zinc-800 bg-[#111114]">
-              <table className="w-full text-left text-xs">
+              <table className="w-full text-left text-xs min-w-[640px]">
                 <thead className="border-b border-zinc-800 bg-zinc-900/70 text-zinc-400">
                   <tr>
                     <th className="py-3 px-3">Date</th>
                     <th className="py-3 px-3">Day</th>
                     <th className="py-3 px-3">Side</th>
                     <th className="py-3 px-3">Risk $</th>
+                    <th className="py-3 px-3">Risk %</th>
                     <th className="py-3 px-3">RR</th>
                     <th className="py-3 px-3">Result</th>
                     <th className="py-3 px-3">PnL $</th>
+                    <th className="py-3 px-3">PnL %</th>
                     <th className="py-3 px-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-800/70">
-                  {weeklyPairTrades.length === 0 ? (
+                  {weeklyTrades.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-zinc-500">
-                        No trades logged for {activePairObj.label} in this Mon–Fri week.
+                      <td colSpan={10} className="py-8 text-center text-zinc-500">
+                        No trades logged for {pairObj.label} in this Mon–Fri week.
                       </td>
                     </tr>
                   ) : (
-                    weeklyPairTrades.map((t) => (
-                      <tr key={t.id} className="hover:bg-zinc-900/40">
-                        <td className="py-2.5 px-3 font-medium">{t.trade_date}</td>
-                        <td className="py-2.5 px-3 text-zinc-400">{t.trade_day.slice(0, 3)}</td>
-                        <td className="py-2.5 px-3">
-                          <span
-                            className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
-                              t.side === 'Buy'
-                                ? 'bg-emerald-500/15 text-emerald-400'
-                                : 'bg-rose-500/15 text-rose-400'
+                    weeklyTrades.map((t) => {
+                      const tRisk = Number(t.risk_amount || 0);
+                      const tPnl = Number(t.pnl_amount || 0);
+                      const tRiskPct = stats.mainBalance > 0 ? (tRisk / stats.mainBalance) * 100 : 0;
+                      const tPnlPct = stats.mainBalance > 0 ? (tPnl / stats.mainBalance) * 100 : 0;
+                      return (
+                        <tr key={t.id} className="hover:bg-zinc-900/40">
+                          <td className="py-2.5 px-3 font-medium">{t.trade_date}</td>
+                          <td className="py-2.5 px-3 text-zinc-400">{t.trade_day.slice(0, 3)}</td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                                t.side === 'Buy'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-rose-500/15 text-rose-400'
+                              }`}
+                            >
+                              {t.side}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3">${tRisk.toFixed(2)}</td>
+                          <td className="py-2.5 px-3 text-amber-400">{tRiskPct.toFixed(2)}%</td>
+                          <td className="py-2.5 px-3 text-zinc-300">{t.rr_ratio}</td>
+                          <td className="py-2.5 px-3 font-semibold">{t.result}</td>
+                          <td
+                            className={`py-2.5 px-3 font-bold ${
+                              tPnl >= 0 ? 'text-emerald-400' : 'text-red-400'
                             }`}
                           >
-                            {t.side}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3">${Number(t.risk_amount).toFixed(2)}</td>
-                        <td className="py-2.5 px-3 text-zinc-300">{t.rr_ratio}</td>
-                        <td className="py-2.5 px-3 font-semibold">{t.result}</td>
-                        <td
-                          className={`py-2.5 px-3 font-bold ${
-                            Number(t.pnl_amount) >= 0 ? 'text-emerald-400' : 'text-red-400'
-                          }`}
-                        >
-                          {Number(t.pnl_amount) >= 0 ? '+' : ''}${Number(t.pnl_amount).toFixed(2)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <button
-                            onClick={() => handleDeleteTrade(t.id)}
-                            className="text-zinc-500 hover:text-red-400 p-1"
-                            title="Delete"
+                            {tPnl >= 0 ? '+' : ''}${tPnl.toFixed(2)}
+                          </td>
+                          <td
+                            className={`py-2.5 px-3 font-semibold ${
+                              tPnl >= 0 ? 'text-emerald-400' : 'text-red-400'
+                            }`}
                           >
-                            <Trash2 className="w-3.5 h-3.5 inline" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                            {tPnl >= 0 ? '+' : ''}{tPnlPct.toFixed(2)}%
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <button
+                              onClick={() => openEditModal(t)}
+                              className="text-zinc-400 hover:text-emerald-400 p-1 mr-1"
+                              title="Edit Entry"
+                            >
+                              <Pencil className="w-3.5 h-3.5 inline" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteTrade(t.id)}
+                              className="text-zinc-500 hover:text-red-400 p-1"
+                              title="Delete Entry"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 inline" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
             </div>
-          </div>
+          </>
         )}
       </main>
 
       {journalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#111114] p-5 sm:p-6 shadow-2xl my-auto">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111114] p-5 sm:p-6 shadow-2xl my-auto">
             <div className="flex items-center justify-between mb-4">
               <div>
-                <h3 className="text-base font-bold">Write a Journal</h3>
+                <h3 className="text-base font-bold">
+                  {editingTradeId ? 'Edit Journal Entry' : 'Write a Journal'}
+                </h3>
                 <p className="text-xs text-emerald-400 font-semibold">
-                  Pair: {PAIRS.find((p) => p.key === selectedPair)?.label || selectedPair}
+                  Pair: {pairObj.label} · Bal: ${stats.mainBalance.toLocaleString()}
                 </p>
               </div>
-              <button onClick={() => setJournalOpen(false)} className="text-zinc-400 hover:text-white">
+              <button onClick={closeJournalModal} className="text-zinc-400 hover:text-white">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -725,20 +797,14 @@ export default function AccountJournalPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] text-zinc-400 mb-1">Trade Date</label>
-                  <input
-                    type="date"
-                    required
-                    value={tradeDate}
-                    onChange={(e) => setTradeDate(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-white"
-                  />
+                  <DarkDateInput required value={tradeDate} onChange={setTradeDate} />
                 </div>
                 <div>
                   <label className="block text-[11px] text-zinc-400 mb-1">Day (Auto)</label>
                   <input
                     type="text"
                     readOnly
-                    value={getDayFromDate(tradeDate)}
+                    value={getDayFromDate(tradeDate || new Date().toISOString().slice(0, 10))}
                     className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-emerald-400 font-semibold"
                   />
                 </div>
@@ -750,7 +816,7 @@ export default function AccountJournalPage() {
                   <select
                     value={side}
                     onChange={(e) => setSide(e.target.value as 'Buy' | 'Sell')}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-white"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-white [color-scheme:dark]"
                   >
                     <option value="Buy">Buy</option>
                     <option value="Sell">Sell</option>
@@ -776,7 +842,7 @@ export default function AccountJournalPage() {
                   <select
                     value={rrRatio}
                     onChange={(e) => setRrRatio(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-2 text-xs text-white"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-2 text-xs text-white [color-scheme:dark]"
                   >
                     {RR_OPTIONS.map((rr) => (
                       <option key={rr} value={rr}>
@@ -790,7 +856,7 @@ export default function AccountJournalPage() {
                   <select
                     value={result}
                     onChange={(e) => setResult(e.target.value as 'TP' | 'SL' | 'CTC')}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-2 text-xs text-white"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-2 text-xs text-white [color-scheme:dark]"
                   >
                     <option value="TP">TP</option>
                     <option value="SL">SL</option>
@@ -817,7 +883,7 @@ export default function AccountJournalPage() {
                   type="text"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="London open breakout, clean retest..."
+                  placeholder="Setup details..."
                   className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-white"
                 />
               </div>
@@ -827,7 +893,13 @@ export default function AccountJournalPage() {
                 disabled={saving}
                 className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 py-2.5 text-xs font-semibold text-black disabled:opacity-50"
               >
-                {saving ? 'Saving...' : 'Save Journal Entry'}
+                {saving
+                  ? editingTradeId
+                    ? 'Updating...'
+                    : 'Saving...'
+                  : editingTradeId
+                    ? 'Update Journal Entry'
+                    : 'Save Journal Entry'}
               </button>
             </form>
           </div>
@@ -835,56 +907,31 @@ export default function AccountJournalPage() {
       )}
 
       {pdfOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-[#111114] p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111114] p-5 shadow-2xl">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-bold">Export PDF Report</h3>
+              <h3 className="text-base font-bold">Export {pairObj.label} PDF</h3>
               <button onClick={() => setPdfOpen(false)} className="text-zinc-400 hover:text-white">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="space-y-3 text-xs">
-              <div>
-                <label className="block text-zinc-400 mb-1">Scope</label>
-                <select
-                  value={pdfScope}
-                  onChange={(e) => setPdfScope(e.target.value)}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-white"
-                >
-                  <option value="combined">Combined (All {PAIRS.length} Pairs)</option>
-                  {PAIRS.map((p) => (
-                    <option key={p.key} value={p.key}>
-                      {p.menuLabel}
-                    </option>
-                  ))}
-                </select>
-              </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-zinc-400 mb-1">From Date</label>
-                  <input
-                    type="date"
-                    value={fromDate}
-                    onChange={(e) => setFromDate(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-white"
-                  />
+                  <DarkDateInput value={fromDate} onChange={setFromDate} className="px-2.5 py-2" />
                 </div>
                 <div>
                   <label className="block text-zinc-400 mb-1">To Date</label>
-                  <input
-                    type="date"
-                    value={toDate}
-                    onChange={(e) => setToDate(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-white"
-                  />
+                  <DarkDateInput value={toDate} onChange={setToDate} className="px-2.5 py-2" />
                 </div>
               </div>
               <button
                 onClick={handleExportPDF}
                 className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 py-2.5 font-semibold text-black"
               >
-                Download PDF
+                Download Ascending PDF
               </button>
             </div>
           </div>
@@ -895,5 +942,19 @@ export default function AccountJournalPage() {
         Created by Mahesh Dhakad
       </footer>
     </div>
+  );
+}
+
+export default function SinglePairAccountPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#09090b] text-white flex items-center justify-center text-sm text-zinc-400">
+          Loading account journal...
+        </div>
+      }
+    >
+      <SinglePairAccountContent />
+    </Suspense>
   );
 }
