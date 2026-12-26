@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { startOfWeek, addWeeks, format } from 'date-fns';
+import { addWeeks, format } from 'date-fns';
 
 interface Account {
   id: string;
@@ -90,6 +90,26 @@ const calcTpValue = (risk: string, rr: string): string => {
   if (!risk.trim() || !Number.isFinite(r)) return '';
   const tp = Math.round(r * getRrMultiplier(rr) * 100) / 100;
   return String(tp);
+};
+
+/** Start (Saturday) of the week window containing `d`. Windows run Sat -> Fri. */
+const getWindowStart = (d: Date): Date => {
+  const start = new Date(d);
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - ((start.getDay() + 1) % 7));
+  return start;
+};
+
+/** Date range of the Sat–Fri week window `offset` weeks before the current window. */
+const getWindowBounds = (offset: number) => {
+  const base = addWeeks(getWindowStart(new Date()), -offset);
+  const end = new Date(base);
+  end.setDate(base.getDate() + 6);
+  return {
+    startStr: format(base, 'yyyy-MM-dd'),
+    endStr: format(end, 'yyyy-MM-dd'),
+    label: `${format(base, 'dd MMM')} - ${format(end, 'dd MMM yyyy')} (Sat-Fri)`,
+  };
 };
 
   const [userId, setUserId] = useState('');
@@ -388,20 +408,25 @@ const calcTpValue = (risk: string, rr: string): string => {
     };
   }, [account?.account_size, trades]);
 
-  const currentWeekBounds = useMemo(() => {
-    const base = addWeeks(new Date(), -weekOffset);
-    const mon = startOfWeek(base, { weekStartsOn: 1 });
-    // Friday of the SAME week. Derive it from `mon` — computing it from the
-    // Sunday (endOfWeek) makes setDate() land in the Sunday's month, which
-    // shifted the range by up to a month whenever the week crossed a month boundary.
-    const fri = new Date(mon);
-    fri.setDate(mon.getDate() + 4);
-    return {
-      startStr: format(mon, 'yyyy-MM-dd'),
-      endStr: format(fri, 'yyyy-MM-dd'),
-      label: `${format(mon, 'dd MMM')} - ${format(fri, 'dd MMM yyyy')} (Mon-Fri)`,
-    };
-  }, [weekOffset]);
+  // Prev/Next only span the range where data exists — no extra empty weeks.
+  const maxWeekOffset = useMemo(() => {
+    if (trades.length === 0) return 0;
+    let earliest = trades[0].trade_date;
+    for (const t of trades) {
+      if (t.trade_date < earliest) earliest = t.trade_date;
+    }
+    const earliestStart = getWindowStart(new Date(`${earliest}T00:00:00`));
+    const diffMs = getWindowStart(new Date()).getTime() - earliestStart.getTime();
+    return Math.max(0, Math.round(diffMs / (7 * 24 * 60 * 60 * 1000)));
+  }, [trades]);
+
+  // Clamp stale offsets automatically when the data range shifts (done during
+  // render so the view never shows a week beyond the data).
+  const effectiveWeekOffset = Math.min(weekOffset, maxWeekOffset);
+
+  // Computed fresh each render: as soon as Friday closes the window (and the
+  // view) rolls entirely into the next week's record.
+  const currentWeekBounds = getWindowBounds(effectiveWeekOffset);
 
   const weeklyTrades = useMemo(() => {
     return trades
@@ -663,7 +688,7 @@ const calcTpValue = (risk: string, rr: string): string => {
                     <th className="py-2.5 px-3">Daily PnL $ (%)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-zinc-800/70">
+                <tbody className="divide-y divide-zinc-700">
                   {dailyRows.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-zinc-500">
@@ -700,8 +725,8 @@ const calcTpValue = (risk: string, rr: string): string => {
           <>
             <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-[#111114] px-3 sm:px-4 py-2.5 text-xs">
               <button
-                disabled={weekOffset === 0}
-                onClick={() => setWeekOffset((w) => Math.max(0, w - 1))}
+                disabled={effectiveWeekOffset === 0}
+                onClick={() => setWeekOffset(Math.max(0, effectiveWeekOffset - 1))}
                 className="flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 shrink-0"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -709,8 +734,9 @@ const calcTpValue = (risk: string, rr: string): string => {
               </button>
               <span className="font-semibold text-emerald-400 text-center truncate">{currentWeekBounds.label}</span>
               <button
-                onClick={() => setWeekOffset((w) => w + 1)}
-                className="flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800 shrink-0"
+                disabled={effectiveWeekOffset >= maxWeekOffset}
+                onClick={() => setWeekOffset(Math.min(maxWeekOffset, effectiveWeekOffset + 1))}
+                className="flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 shrink-0"
               >
                 Next
                 <ChevronRight className="w-4 h-4" />
@@ -733,21 +759,25 @@ const calcTpValue = (risk: string, rr: string): string => {
                     <th className="py-3 px-3 text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-zinc-800/70">
+                <tbody>
                   {weeklyTrades.length === 0 ? (
                     <tr>
                       <td colSpan={10} className="py-8 text-center text-zinc-500">
-                        No trades logged for {pairObj.label} in this Mon–Fri week.
+                        No trades logged for {pairObj.label} in this week.
                       </td>
                     </tr>
                   ) : (
-                    weeklyTrades.map((t) => {
+                    weeklyTrades.map((t, i) => {
                       const tRisk = Number(t.risk_amount || 0);
                       const tPnl = Number(t.pnl_amount || 0);
                       const tRiskPct = stats.mainBalance > 0 ? (tRisk / stats.mainBalance) * 100 : 0;
                       const tPnlPct = stats.mainBalance > 0 ? (tPnl / stats.mainBalance) * 100 : 0;
+                      // Light line whenever a new day starts (Day 1 vs Day 2 etc.)
+                      const newDay = i > 0 && t.trade_date !== weeklyTrades[i - 1].trade_date;
+                      const rowBorder =
+                        i === 0 ? '' : newDay ? 'border-t border-zinc-700' : 'border-t border-zinc-800/70';
                       return (
-                        <tr key={t.id} className="hover:bg-zinc-900/40">
+                        <tr key={t.id} className={`hover:bg-zinc-900/40 ${rowBorder}`}>
                           <td className="py-2.5 px-3 font-medium">{t.trade_date}</td>
                           <td className="py-2.5 px-3 text-zinc-400">{t.trade_day.slice(0, 3)}</td>
                           <td className="py-2.5 px-3">
@@ -879,6 +909,9 @@ const calcTpValue = (risk: string, rr: string): string => {
                       const v = e.target.value;
                       setRrRatio(v);
                       setPnlAmount(calcTpValue(riskAmount, v));
+                      // -1:1 = guaranteed loss -> SL, 0:0 = no trade -> CTC
+                      if (v === '-1:1') setResult('SL');
+                      else if (v === '0:0') setResult('CTC');
                     }}
                     className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-2 text-xs text-white [color-scheme:dark]"
                   >
