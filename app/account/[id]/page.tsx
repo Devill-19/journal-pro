@@ -74,10 +74,14 @@ function SinglePairAccountContent() {
   const isDailyView = searchParams?.get('view') === 'daily';
   const shouldOpenWrite = searchParams?.get('write') === '1';
 
-/** Parse RR ratio like "1:2" → reward multiplier (2). */
+/** Parse RR ratio → reward multiplier per unit risk. "-1:1" and "0:0" → 0. */
 const getRrMultiplier = (rr: string): number => {
-  const reward = Number(rr.split(':')[1]);
-  return Number.isFinite(reward) ? reward : 0;
+  const [riskStr, rewardStr] = rr.split(':');
+  const risk = Number(riskStr);
+  const reward = Number(rewardStr);
+  if (!Number.isFinite(risk) || !Number.isFinite(reward)) return 0;
+  if (risk <= 0) return 0;
+  return reward / risk;
 };
 
 /** Auto TP value = risk × RR multiplier (e.g. risk 25.50, RR 1:8 → 204). */
