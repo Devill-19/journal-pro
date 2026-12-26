@@ -74,6 +74,20 @@ function SinglePairAccountContent() {
   const isDailyView = searchParams?.get('view') === 'daily';
   const shouldOpenWrite = searchParams?.get('write') === '1';
 
+/** Parse RR ratio like "1:2" → reward multiplier (2). */
+const getRrMultiplier = (rr: string): number => {
+  const reward = Number(rr.split(':')[1]);
+  return Number.isFinite(reward) ? reward : 0;
+};
+
+/** Auto TP value = risk × RR multiplier (e.g. risk 25.50, RR 1:8 → 204). */
+const calcTpValue = (risk: string, rr: string): string => {
+  const r = Number(risk);
+  if (!risk.trim() || !Number.isFinite(r)) return '';
+  const tp = Math.round(r * getRrMultiplier(rr) * 100) / 100;
+  return String(tp);
+};
+
   const [userId, setUserId] = useState('');
   const [account, setAccount] = useState<Account | null>(null);
   const [trades, setTrades] = useState<Trade[]>([]);
@@ -841,7 +855,11 @@ function SinglePairAccountContent() {
                     step="any"
                     required
                     value={riskAmount}
-                    onChange={(e) => setRiskAmount(e.target.value)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setRiskAmount(v);
+                      setPnlAmount(calcTpValue(v, rrRatio));
+                    }}
                     placeholder="e.g. 25.50"
                     className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-white"
                   />
@@ -853,7 +871,11 @@ function SinglePairAccountContent() {
                   <label className="block text-[11px] text-zinc-400 mb-1">RR Ratio</label>
                   <select
                     value={rrRatio}
-                    onChange={(e) => setRrRatio(e.target.value)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setRrRatio(v);
+                      setPnlAmount(calcTpValue(riskAmount, v));
+                    }}
                     className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-2 text-xs text-white [color-scheme:dark]"
                   >
                     {RR_OPTIONS.map((rr) => (
@@ -876,7 +898,7 @@ function SinglePairAccountContent() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">TP/SL Value ($)</label>
+                  <label className="block text-[11px] text-zinc-400 mb-1">TP Value ($)</label>
                   <input
                     type="number"
                     step="any"
