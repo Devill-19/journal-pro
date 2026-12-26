@@ -3,31 +3,36 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
 
-let clientInstance: SupabaseClient | null = null;
+const globalForSupabase = globalThis as typeof globalThis & {
+  __journalProSupabase?: SupabaseClient;
+};
 
 function getSupabaseClient(): SupabaseClient {
-  if (clientInstance) return clientInstance;
-
-  if (!supabaseUrl || !supabaseAnonKey) {
-    return createClient('https://placeholder.supabase.co', 'placeholder-anon-key', {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-      },
-    });
+  if (globalForSupabase.__journalProSupabase) {
+    return globalForSupabase.__journalProSupabase;
   }
 
-  clientInstance = createClient(supabaseUrl, supabaseAnonKey, {
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      detectSessionInUrl: true,
-      storageKey: 'journal-pro-auth',
-    },
-  });
+  const client =
+    !supabaseUrl || !supabaseAnonKey
+      ? createClient('https://placeholder.supabase.co', 'placeholder-anon-key', {
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false,
+            storageKey: 'journal-pro-auth-placeholder',
+          },
+        })
+      : createClient(supabaseUrl, supabaseAnonKey, {
+          auth: {
+            persistSession: true,
+            autoRefreshToken: true,
+            detectSessionInUrl: true,
+            storageKey: 'journal-pro-auth',
+          },
+        });
 
-  return clientInstance;
+  globalForSupabase.__journalProSupabase = client;
+  return client;
 }
 
 export const supabase: SupabaseClient = getSupabaseClient();
@@ -35,14 +40,14 @@ export const supabase: SupabaseClient = getSupabaseClient();
 export const ACCOUNT_SIZES = [5000, 10000, 25000, 50000] as const;
 
 export const RR_OPTIONS = [
-  '1:0.5',
+  '-1:1',
+  '0:0',
   '1:1',
-  '1:1.5',
   '1:2',
-  '1:2.5',
-  '1:3',
-  '1:4',
   '1:5',
+  '1:8',
+  '1:9',
+  '1:10',
 ] as const;
 
 export const PAIRS = [

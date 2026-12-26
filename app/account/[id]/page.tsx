@@ -1,9 +1,10 @@
 'use client';
 
-import { Suspense, useEffect, useState, useCallback, useMemo } from 'react';
+import { Suspense, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { supabase, PAIRS, RR_OPTIONS } from '@/lib/supabase';
+import { getDayFromDate, toLocalDateStr } from '@/lib/dates';
 import DarkDateInput from '@/components/DarkDateInput';
 import {
   ArrowLeft,
@@ -18,7 +19,7 @@ import {
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { startOfWeek, endOfWeek, addWeeks, format } from 'date-fns';
+import { startOfWeek, addWeeks, format } from 'date-fns';
 
 interface Account {
   id: string;
@@ -51,15 +52,6 @@ interface DailyRow {
   ctc: number;
   risk: number;
   pnl: number;
-}
-
-const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
-function getDayFromDate(dateStr: string): string {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  if (!y || !m || !d) return 'Monday';
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return DAYS[dt.getUTCDay()] || 'Monday';
 }
 
 function compareTradesDesc(a: Trade, b: Trade): number {
@@ -106,14 +98,29 @@ function SinglePairAccountContent() {
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
 
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2500);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2500);
+  }, []);
+
+  /**
+   * Prefill the export range when the dialog opens — `new Date()` must only run
+   * inside an event handler, never during render (prerender rejects it).
+   */
+  const openPdfModal = useCallback(() => {
+    const past = new Date();
+    past.setDate(past.getDate() - 30);
+    setFromDate((cur) => cur || toLocalDateStr(past));
+    setToDate((cur) => cur || toLocalDateStr());
+    setPdfOpen(true);
   }, []);
 
   const openCreateModal = useCallback(() => {
     setEditingTradeId(null);
-    setTradeDate(new Date().toISOString().slice(0, 10));
+    setTradeDate(toLocalDateStr());
     setSide('Buy');
     setRiskAmount('');
     setRrRatio('1:2');
@@ -140,29 +147,45 @@ function SinglePairAccountContent() {
     setEditingTradeId(null);
   }, []);
 
-  const fetchAccountRows = useCallback(async (id: string, silent = false) => {
-    if (!silent) setLoading(true);
-    const [accRes, tradeRes] = await Promise.all([
-      supabase
-        .from('trading_accounts')
-        .select('id,user_id,account_name,account_size')
-        .eq('id', id)
-        .maybeSingle(),
-      supabase
-        .from('trades')
-        .select('id,account_id,pair,trade_date,trade_day,side,risk_amount,rr_ratio,result,pnl_amount,notes,created_at')
-        .eq('account_id', id),
-    ]);
+  const fetchAccountRows = useCallback(
+    async (id: string, silent = false): Promise<boolean> => {
+      if (!silent) setLoading(true);
+      const [accRes, tradeRes] = await Promise.all([
+        supabase
+          .from('trading_accounts')
+          .select('id,user_id,account_name,account_size')
+          .eq('id', id)
+          .maybeSingle(),
+        supabase
+          .from('trades')
+          .select('id,account_id,pair,trade_date,trade_day,side,risk_amount,rr_ratio,result,pnl_amount,notes,created_at')
+          .eq('account_id', id),
+      ]);
 
-    if (!accRes.data) {
-      router.replace('/');
-      return;
-    }
+      if (accRes.error) {
+        console.error('Account load failed:', accRes.error);
+        alert(`Failed to load account: ${accRes.error.message}`);
+        router.replace('/');
+        return false;
+      }
 
-    setAccount(accRes.data as Account);
-    setTrades(((tradeRes.data as Trade[]) || []).sort(compareTradesDesc));
-    if (!silent) setLoading(false);
-  }, [router]);
+      if (!accRes.data) {
+        router.replace('/');
+        return false;
+      }
+
+      if (tradeRes.error) {
+        console.error('Trades load failed:', tradeRes.error);
+        alert(`Failed to load trades: ${tradeRes.error.message}`);
+      }
+
+      setAccount(accRes.data as Account);
+      setTrades(((tradeRes.data as Trade[]) || []).sort(compareTradesDesc));
+      if (!silent) setLoading(false);
+      return true;
+    },
+    [router]
+  );
 
   useEffect(() => {
     if (!accountId) return;
@@ -178,30 +201,16 @@ function SinglePairAccountContent() {
       }
 
       setUserId(session.user.id);
-      await fetchAccountRows(accountId, false);
+      const loaded = await fetchAccountRows(accountId, false);
+      if (!active || !loaded) return;
+      if (shouldOpenWrite) openCreateModal();
     };
 
     init();
     return () => {
       active = false;
     };
-  }, [accountId, router, fetchAccountRows]);
-
-  useEffect(() => {
-    const now = new Date();
-    const past = new Date();
-    past.setDate(now.getDate() - 30);
-    const todayStr = now.toISOString().slice(0, 10);
-    setTradeDate(todayStr);
-    setToDate(todayStr);
-    setFromDate(past.toISOString().slice(0, 10));
-  }, []);
-
-  useEffect(() => {
-    if (!loading && account && shouldOpenWrite) {
-      openCreateModal();
-    }
-  }, [loading, account, shouldOpenWrite, openCreateModal]);
+  }, [accountId, router, fetchAccountRows, shouldOpenWrite, openCreateModal]);
 
   const pairObj = useMemo(() => {
     if (!account) return PAIRS[0];
@@ -251,7 +260,7 @@ function SinglePairAccountContent() {
       if (result === 'TP' && parsedPnl < 0) parsedPnl = Math.abs(parsedPnl);
       if (result === 'CTC') parsedPnl = 0;
 
-      const effectiveDate = tradeDate || new Date().toISOString().slice(0, 10);
+      const effectiveDate = tradeDate || toLocalDateStr();
       const baseFields = {
         trade_date: effectiveDate,
         trade_day: getDayFromDate(effectiveDate),
@@ -364,7 +373,10 @@ function SinglePairAccountContent() {
   const currentWeekBounds = useMemo(() => {
     const base = addWeeks(new Date(), -weekOffset);
     const mon = startOfWeek(base, { weekStartsOn: 1 });
-    const fri = endOfWeek(base, { weekStartsOn: 1 });
+    // Friday of the SAME week. Derive it from `mon` — computing it from the
+    // Sunday (endOfWeek) makes setDate() land in the Sunday's month, which
+    // shifted the range by up to a month whenever the week crossed a month boundary.
+    const fri = new Date(mon);
     fri.setDate(mon.getDate() + 4);
     return {
       startStr: format(mon, 'yyyy-MM-dd'),
@@ -382,7 +394,7 @@ function SinglePairAccountContent() {
   const handleExportPDF = () => {
     if (!account) return;
     const effectiveFrom = fromDate || '1970-01-01';
-    const effectiveTo = toDate || new Date().toISOString().slice(0, 10);
+    const effectiveTo = toDate || toLocalDateStr();
 
     const filtered = trades
       .filter((t) => t.trade_date >= effectiveFrom && t.trade_date <= effectiveTo)
@@ -530,7 +542,7 @@ function SinglePairAccountContent() {
             Write
           </button>
           <button
-            onClick={() => setPdfOpen(true)}
+            onClick={openPdfModal}
             className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 sm:px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
           >
             <Download className="w-3.5 h-3.5" />
@@ -723,7 +735,7 @@ function SinglePairAccountContent() {
                           <td className="py-2.5 px-3">
                             <span
                               className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
-                                t.side === 'Buy'
+                                t.side.toLowerCase() === 'buy'
                                   ? 'bg-emerald-500/15 text-emerald-400'
                                   : 'bg-rose-500/15 text-rose-400'
                               }`}
@@ -804,7 +816,7 @@ function SinglePairAccountContent() {
                   <input
                     type="text"
                     readOnly
-                    value={getDayFromDate(tradeDate || new Date().toISOString().slice(0, 10))}
+                    value={getDayFromDate(tradeDate || toLocalDateStr())}
                     className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-emerald-400 font-semibold"
                   />
                 </div>

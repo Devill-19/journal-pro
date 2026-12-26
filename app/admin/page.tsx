@@ -59,6 +59,7 @@ export default function AdminDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [accessDenied, setAccessDenied] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [adminEmail, setAdminEmail] = useState('');
   const [profiles, setProfiles] = useState<ProfileRow[]>([]);
@@ -75,13 +76,14 @@ export default function AdminDashboardPage() {
 
   const loadAllAdminData = useCallback(
     async (silent = false) => {
-      if (!silent) setLoading(true);
-      else setRefreshing(true);
-
       try {
         const {
           data: { session },
         } = await supabase.auth.getSession();
+
+        if (!silent) setLoading(true);
+        else setRefreshing(true);
+        setErrorMsg(null);
 
         if (!session?.user) {
           router.replace('/login');
@@ -91,16 +93,22 @@ export default function AdminDashboardPage() {
         const email = session.user.email || '';
         setAdminEmail(email);
 
-        const { data: myProfile } = await supabase
+        const { data: myProfile, error: myProfileErr } = await supabase
           .from('profiles')
           .select('role')
           .eq('id', session.user.id)
           .maybeSingle();
 
+        if (myProfileErr) {
+          throw new Error(myProfileErr.message);
+        }
+
         if (!isAdminUser(email, myProfile?.role)) {
           setAccessDenied(true);
           return;
         }
+
+        setAccessDenied(false);
 
         const [profilesRes, accountsRes, tradesRes] = await Promise.all([
           supabase.from('profiles').select('*').order('created_at', { ascending: false }),
@@ -111,6 +119,10 @@ export default function AdminDashboardPage() {
             .order('trade_date', { ascending: false })
             .order('created_at', { ascending: false }),
         ]);
+
+        if (profilesRes.error) throw new Error(profilesRes.error.message);
+        if (accountsRes.error) throw new Error(accountsRes.error.message);
+        if (tradesRes.error) throw new Error(tradesRes.error.message);
 
         const loadedProfiles = (profilesRes.data as ProfileRow[]) || [];
         const loadedAccounts = (accountsRes.data as AccountRow[]) || [];
@@ -138,6 +150,9 @@ export default function AdminDashboardPage() {
         setProfiles(mergedProfiles);
         setAccounts(loadedAccounts);
         setTrades(loadedTrades);
+      } catch (err: unknown) {
+        console.error('Admin load error:', err);
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load admin data.');
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -147,7 +162,10 @@ export default function AdminDashboardPage() {
   );
 
   useEffect(() => {
-    loadAllAdminData(false);
+    const bootstrap = async () => {
+      await loadAllAdminData(false);
+    };
+    bootstrap();
   }, [loadAllAdminData]);
 
   const userSummaries = useMemo(() => {
@@ -232,7 +250,7 @@ export default function AdminDashboardPage() {
   const handleExportAdminPDF = () => {
     const doc = new jsPDF({ orientation: 'landscape' });
     doc.setFontSize(15);
-    doc.text('journal-pro Admin Report — All Users Summary', 14, 15);
+    doc.text('Journal-Pro Admin Report — All Users Summary', 14, 15);
     doc.setFontSize(9);
     doc.text(
       `Exported by: ${adminEmail} | Total Users: ${globalStats.usersCount} | Total Trades: ${globalStats.tradesCount}`,
@@ -242,7 +260,20 @@ export default function AdminDashboardPage() {
 
     autoTable(doc, {
       startY: 26,
-      head: [['User', 'Email', 'Role', 'Accounts', 'Trades', 'Balance', 'Equity', 'Net PnL', 'PnL % (Bal)', 'TP/SL/CTC']],
+      head: [
+        [
+          'User',
+          'Email',
+          'Role',
+          'Accounts',
+          'Trades',
+          'Balance',
+          'Equity',
+          'Net PnL',
+          'PnL % (Bal)',
+          'TP/SL/CTC',
+        ],
+      ],
       body: filteredUsers.map((u) => [
         u.profile.full_name || '-',
         u.profile.email || u.profile.id.slice(0, 8),
@@ -331,6 +362,18 @@ export default function AdminDashboardPage() {
       </header>
 
       <main className="flex-1 w-full max-w-6xl mx-auto p-3.5 sm:p-6 space-y-5">
+        {errorMsg && (
+          <div className="rounded-xl border border-red-500/40 bg-red-950/50 px-4 py-3 text-xs text-red-300 flex items-center justify-between gap-2">
+            <span>{errorMsg}</span>
+            <button
+              onClick={() => loadAllAdminData(true)}
+              className="rounded-md border border-red-500/40 px-2.5 py-1 text-[11px] font-semibold hover:bg-red-500/20 shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         <section className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 sm:gap-3">
           <div className="rounded-xl border border-zinc-800 bg-[#111114] p-3.5">
             <p className="text-[11px] text-zinc-400">Total Users</p>
@@ -448,13 +491,15 @@ export default function AdminDashboardPage() {
                           onClick={() => setExpandedUserId(isExpanded ? null : u.profile.id)}
                           className="hover:bg-zinc-900/50 cursor-pointer"
                         >
-                          <td className="py-2.5 px-3 font-semibold text-white flex items-center gap-1.5">
-                            {isExpanded ? (
-                              <ChevronDown className="w-3.5 h-3.5 text-emerald-400" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5 text-zinc-500" />
-                            )}
-                            {u.profile.full_name || 'Trader'}
+                          <td className="py-2.5 px-3 font-semibold text-white">
+                            <span className="inline-flex items-center gap-1.5">
+                              {isExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                              )}
+                              <span>{u.profile.full_name || 'Trader'}</span>
+                            </span>
                           </td>
                           <td className="py-2.5 px-3 text-zinc-300">
                             {u.profile.email || u.profile.id.slice(0, 10)}
@@ -474,7 +519,11 @@ export default function AdminDashboardPage() {
                           <td className="py-2.5 px-3">{u.tradesCount}</td>
                           <td className="py-2.5 px-3">${u.balance.toLocaleString()}</td>
                           <td className="py-2.5 px-3">${u.equity.toFixed(2)}</td>
-                          <td className={`py-2.5 px-3 font-bold ${u.netPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                          <td
+                            className={`py-2.5 px-3 font-bold ${
+                              u.netPnl >= 0 ? 'text-emerald-400' : 'text-red-400'
+                            }`}
+                          >
                             {u.netPnl >= 0 ? '+' : ''}${u.netPnl.toFixed(2)} ({u.pnlPct >= 0 ? '+' : ''}
                             {u.pnlPct.toFixed(2)}%)
                           </td>
@@ -488,7 +537,7 @@ export default function AdminDashboardPage() {
                           <tr className="bg-zinc-950/70">
                             <td colSpan={9} className="p-3.5 space-y-2">
                               <p className="text-[11px] font-semibold text-emerald-400">
-                                Accounts ({u.userAccounts.length}) · Recent Trades ({u.userTrades.length})
+                                Accounts ({u.userAccounts.length}) · Total Trades ({u.userTrades.length})
                               </p>
                               <div className="flex flex-wrap gap-2">
                                 {u.userAccounts.map((a) => (

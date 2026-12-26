@@ -63,7 +63,7 @@ export default function LoginPage() {
           <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-lg font-bold text-emerald-400">
             JP
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">journal-pro</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Journal-Pro</h1>
           <p className="mt-1 text-xs text-zinc-400">
             {mode === 'login' && 'Sign in to your trading journal'}
             {mode === 'register' && 'Create a new trader account'}

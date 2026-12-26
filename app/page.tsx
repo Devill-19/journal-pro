@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { supabase, ACCOUNT_SIZES, PAIRS } from '@/lib/supabase';
 import { isAdminUser } from '@/lib/admin';
+import { DAY_OPTIONS, getDayFromDate, toLocalDateStr } from '@/lib/dates';
 import DarkDateInput from '@/components/DarkDateInput';
 import {
   Menu,
@@ -13,8 +14,8 @@ import {
   LogOut,
   Shield,
   Trash2,
+  Pencil,
   Download,
-  TrendingUp,
   Wallet,
   BarChart3,
   Layers,
@@ -51,6 +52,10 @@ interface Trade {
 
 type MainView = 'accounts' | 'combined' | string;
 
+/** Older rows may hold 'BUY'/'SELL' — normalise to the canonical casing used everywhere else. */
+const normalizeSide = (side: string): 'Buy' | 'Sell' =>
+  (side || '').trim().toLowerCase() === 'sell' ? 'Sell' : 'Buy';
+
 export default function MainDashboard() {
   const router = useRouter();
   const [userId, setUserId] = useState('');
@@ -80,15 +85,22 @@ export default function MainDashboard() {
   const [accountSize, setAccountSize] = useState<number>(5000);
   const [creating, setCreating] = useState(false);
 
+  // Edit Trade Modal
+  const [editingTrade, setEditingTrade] = useState<Trade | null>(null);
+  const [savingTrade, setSavingTrade] = useState(false);
+
   // Full A-Z PDF Modal
   const [pdfOpen, setPdfOpen] = useState(false);
   const [pdfScope, setPdfScope] = useState<'combined' | string>('combined');
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
 
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2800);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2800);
   }, []);
 
   const fetchDashboardRows = useCallback(async (uid: string, email: string, silent = false) => {
@@ -108,12 +120,24 @@ export default function MainDashboard() {
         .order('created_at', { ascending: true }),
     ]);
 
+    if (profileRes.error) {
+      console.warn('Profile load failed:', profileRes.error.message);
+    }
+
     const fallbackName = email ? email.split('@')[0] : 'Trader';
     const resolvedName = (profileRes.data?.full_name || fallbackName).trim();
 
     setIsAdmin(isAdminUser(email, profileRes.data?.role));
     setFullName(resolvedName);
     setEditName(resolvedName);
+
+    const dataError = accRes.error || tradeRes.error;
+    if (dataError) {
+      console.error('Dashboard data load failed:', dataError);
+      alert(`Failed to load dashboard data: ${dataError.message}`);
+      if (!silent) setLoading(false);
+      return;
+    }
 
     const uniqueAccounts = Array.from(
       new Map(((accRes.data as Account[]) || []).map((a) => [a.id, a])).values()
@@ -172,14 +196,6 @@ export default function MainDashboard() {
   }, [router, fetchDashboardRows]);
 
   useEffect(() => {
-    const now = new Date();
-    const past = new Date();
-    past.setDate(now.getDate() - 30);
-    setToDate(now.toISOString().slice(0, 10));
-    setFromDate(past.toISOString().slice(0, 10));
-  }, []);
-
-  useEffect(() => {
     accounts.forEach((acc) => {
       router.prefetch(`/account/${acc.id}`);
     });
@@ -195,8 +211,16 @@ export default function MainDashboard() {
     }
     setSavingName(true);
     try {
-      const { error } = await supabase.from('profiles').update({ full_name: trimmed }).eq('id', userId);
+      const { data, error } = await supabase
+        .from('profiles')
+        .update({ full_name: trimmed })
+        .eq('id', userId)
+        .select('id');
       if (error) throw error;
+      if (!data || data.length === 0) {
+        // update() silently succeeds on 0 rows — don't claim the name was saved
+        throw new Error('Profile record not found — your name could not be saved.');
+      }
       setFullName(trimmed);
       showToast('Profile name updated');
     } catch (err: unknown) {
@@ -282,6 +306,89 @@ export default function MainDashboard() {
     }
   };
 
+  const handleDeleteTrade = async (tradeId: string) => {
+    if (!confirm('Delete this trade permanently?')) return;
+    const prevTrades = trades;
+    setTrades((cur) => cur.filter((t) => t.id !== tradeId));
+
+    const { error } = await supabase.from('trades').delete().eq('id', tradeId);
+    if (error) {
+      setTrades(prevTrades);
+      alert(error.message);
+      return;
+    }
+    showToast('Trade deleted');
+  };
+
+  /** Legacy rows can carry 'BUY'/'SELL' and a hand-picked day — derive both from the record. */
+  const openTradeEdit = (t: Trade) =>
+    setEditingTrade({
+      ...t,
+      side: normalizeSide(t.side),
+      trade_day: getDayFromDate(t.trade_date),
+    });
+
+  /**
+   * Prefill the date range when the export dialog opens.
+   * Deliberately NOT a lazy useState initializer: `new Date()` must never run
+   * during render or the prerenderer rejects the route (cacheComponents).
+   */
+  const openPdfModal = (scope: string) => {
+    const past = new Date();
+    past.setDate(past.getDate() - 30);
+    setPdfScope(scope);
+    setFromDate((cur) => cur || toLocalDateStr(past));
+    setToDate((cur) => cur || toLocalDateStr());
+    setPdfOpen(true);
+  };
+
+  const handleSaveTradeEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTrade) return;
+    setSavingTrade(true);
+    try {
+      const risk = Number(editingTrade.risk_amount);
+      const pnl = Number(editingTrade.pnl_amount);
+      if (!Number.isFinite(risk) || !Number.isFinite(pnl)) {
+        throw new Error('Please enter valid decimal numbers for Risk and PnL.');
+      }
+
+      // Same sign rules as the journal modal: SL negative, TP positive, CTC zero
+      let finalPnl = pnl;
+      if (editingTrade.result === 'SL' && finalPnl > 0) finalPnl = -finalPnl;
+      if (editingTrade.result === 'TP' && finalPnl < 0) finalPnl = Math.abs(finalPnl);
+      if (editingTrade.result === 'CTC') finalPnl = 0;
+
+      const payload = {
+        trade_date: editingTrade.trade_date,
+        trade_day: editingTrade.trade_day || getDayFromDate(editingTrade.trade_date),
+        side: normalizeSide(editingTrade.side),
+        risk_amount: risk,
+        rr_ratio: editingTrade.rr_ratio,
+        result: editingTrade.result,
+        pnl_amount: finalPnl,
+        notes: editingTrade.notes || null,
+      };
+
+      const { error } = await supabase
+        .from('trades')
+        .update(payload)
+        .eq('id', editingTrade.id);
+
+      if (error) throw error;
+
+      setTrades((cur) =>
+        cur.map((t) => (t.id === editingTrade.id ? { ...t, ...payload } : t))
+      );
+      setEditingTrade(null);
+      showToast('Trade updated');
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Failed to update trade');
+    } finally {
+      setSavingTrade(false);
+    }
+  };
+
   const handleLogout = async () => {
     await supabase.auth.signOut();
     router.replace('/login');
@@ -356,7 +463,7 @@ export default function MainDashboard() {
 
   const handleExportPDF = () => {
     const effectiveFrom = fromDate || '1970-01-01';
-    const effectiveTo = toDate || new Date().toISOString().slice(0, 10);
+    const effectiveTo = toDate || toLocalDateStr();
 
     const sortAsc = (a: Trade, b: Trade) => {
       if (a.trade_date !== b.trade_date) return a.trade_date.localeCompare(b.trade_date);
@@ -578,9 +685,11 @@ export default function MainDashboard() {
           >
             <Menu className="w-5 h-5" />
           </button>
-          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center shrink-0">
-            <TrendingUp className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400" />
-          </div>
+          <img
+            src="/logo.png?v=1"
+            alt="Journal-Pro"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover border border-zinc-800 shrink-0"
+          />
           <div className="min-w-0">
             <h1 className="text-sm sm:text-base font-bold leading-tight truncate">Journal-Pro</h1>
             <p className="text-[10px] sm:text-[11px] text-zinc-400 truncate max-w-[130px] sm:max-w-xs">{fullName}</p>
@@ -600,10 +709,7 @@ export default function MainDashboard() {
             <span className="hidden sm:inline">Profile</span>
           </button>
           <button
-            onClick={() => {
-              setPdfScope(activePairObj ? activePairObj.key : 'combined');
-              setPdfOpen(true);
-            }}
+            onClick={() => openPdfModal(activePairObj ? activePairObj.key : 'combined')}
             className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
             title="Export PDF"
           >
@@ -627,9 +733,16 @@ export default function MainDashboard() {
           <aside className="relative z-10 w-72 max-w-[85vw] bg-[#111114] border-r border-zinc-800 h-full flex flex-col justify-between p-4 overflow-y-auto">
             <div>
               <div className="flex items-center justify-between pb-3 mb-3 border-b border-zinc-800">
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-white truncate">{fullName}</p>
-                  <p className="text-[11px] text-zinc-400 truncate">{userEmail}</p>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src="/logo.png?v=1"
+                    alt="Journal-Pro"
+                    className="w-8 h-8 rounded-lg object-cover border border-zinc-800 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate">{fullName}</p>
+                    <p className="text-[11px] text-zinc-400 truncate">{userEmail}</p>
+                  </div>
                 </div>
                 <button onClick={() => setMenuOpen(false)} className="text-zinc-400 hover:text-white shrink-0">
                   <X className="w-5 h-5" />
@@ -637,7 +750,6 @@ export default function MainDashboard() {
               </div>
 
               <nav className="space-y-1 text-xs">
-                {/* 1. Pair Accounts */}
                 <button
                   onClick={() => {
                     setActiveView('accounts');
@@ -653,7 +765,6 @@ export default function MainDashboard() {
                   Pair Accounts
                 </button>
 
-                {/* 2. Separate Pair Data */}
                 <p className="pt-3 pb-1 px-3 text-[10px] uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
                   <Layers className="w-3 h-3" />
                   Separate Pair Data
@@ -676,7 +787,6 @@ export default function MainDashboard() {
                   </button>
                 ))}
 
-                {/* 3. Combined Status */}
                 <div className="pt-2 mt-2 border-t border-zinc-800 space-y-1">
                   <button
                     onClick={() => {
@@ -693,7 +803,6 @@ export default function MainDashboard() {
                     Combined Status
                   </button>
 
-                  {/* 4. Switch to Admin Panel (allowlisted admins only) */}
                   {isAdmin && (
                     <Link
                       href="/admin"
@@ -705,7 +814,6 @@ export default function MainDashboard() {
                     </Link>
                   )}
 
-                  {/* 5. Profile & Password */}
                   <button
                     onClick={() => {
                       setMenuOpen(false);
@@ -904,10 +1012,7 @@ export default function MainDashboard() {
                 </p>
               </div>
               <button
-                onClick={() => {
-                  setPdfScope('combined');
-                  setPdfOpen(true);
-                }}
+                onClick={() => openPdfModal('combined')}
                 className="w-full sm:w-auto flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-black hover:bg-emerald-400"
               >
                 <Download className="w-4 h-4" />
@@ -989,10 +1094,7 @@ export default function MainDashboard() {
                 <p className="text-xs text-zinc-400">Separate pair view · Latest first</p>
               </div>
               <button
-                onClick={() => {
-                  setPdfScope(activePairObj.key);
-                  setPdfOpen(true);
-                }}
+                onClick={() => openPdfModal(activePairObj.key)}
                 className="w-full sm:w-auto flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-black hover:bg-emerald-400"
               >
                 <Download className="w-4 h-4" />
@@ -1028,7 +1130,7 @@ export default function MainDashboard() {
             </div>
 
             <div className="overflow-x-auto rounded-2xl border border-zinc-800 bg-[#111114]">
-              <table className="w-full text-left text-xs min-w-[540px]">
+              <table className="w-full text-left text-xs min-w-[600px]">
                 <thead className="border-b border-zinc-800 bg-zinc-900/70 text-zinc-400">
                   <tr>
                     <th className="py-3 px-3">Date</th>
@@ -1038,12 +1140,13 @@ export default function MainDashboard() {
                     <th className="py-3 px-3">RR</th>
                     <th className="py-3 px-3">Result</th>
                     <th className="py-3 px-3">PnL $</th>
+                    <th className="py-3 px-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-800/70">
                   {separatePairTrades.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-8 text-center text-zinc-500">
+                      <td colSpan={8} className="py-8 text-center text-zinc-500">
                         No trades logged for {activePairObj.label} yet.
                       </td>
                     </tr>
@@ -1059,6 +1162,24 @@ export default function MainDashboard() {
                         <td className={`py-2.5 px-3 font-bold ${Number(t.pnl_amount) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                           {Number(t.pnl_amount) >= 0 ? '+' : ''}${Number(t.pnl_amount).toFixed(2)}
                         </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => openTradeEdit(t)}
+                              className="rounded-md border border-zinc-700 bg-zinc-900 p-1.5 text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-400"
+                              title="Edit Trade"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteTrade(t.id)}
+                              className="rounded-md border border-zinc-700 bg-zinc-900 p-1.5 text-zinc-300 hover:border-red-500/50 hover:text-red-400"
+                              title="Delete Trade"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     ))
                   )}
@@ -1068,6 +1189,131 @@ export default function MainDashboard() {
           </section>
         )}
       </main>
+
+      {editingTrade && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111114] p-5 shadow-2xl">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-bold">Edit Trade</h3>
+              <button onClick={() => setEditingTrade(null)} className="text-zinc-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveTradeEdit} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-zinc-400 mb-1">Date</label>
+                  <DarkDateInput
+                    required
+                    value={editingTrade.trade_date}
+                    onChange={(val) =>
+                      setEditingTrade({
+                        ...editingTrade,
+                        trade_date: val,
+                        trade_day: val ? getDayFromDate(val) : editingTrade.trade_day,
+                      })
+                    }
+                    className="px-2.5 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block text-zinc-400 mb-1">Day</label>
+                  <select
+                    value={editingTrade.trade_day}
+                    onChange={(e) => setEditingTrade({ ...editingTrade, trade_day: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-white [color-scheme:dark]"
+                  >
+                    {DAY_OPTIONS.map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-zinc-400 mb-1">Side</label>
+                  <select
+                    value={normalizeSide(editingTrade.side)}
+                    onChange={(e) => setEditingTrade({ ...editingTrade, side: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-white [color-scheme:dark]"
+                  >
+                    <option value="Buy">BUY</option>
+                    <option value="Sell">SELL</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-zinc-400 mb-1">Result</label>
+                  <select
+                    value={editingTrade.result}
+                    onChange={(e) => setEditingTrade({ ...editingTrade, result: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-white [color-scheme:dark]"
+                  >
+                    <option value="TP">TP</option>
+                    <option value="SL">SL</option>
+                    <option value="CTC">CTC</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-zinc-400 mb-1">Risk $</label>
+                  <input
+                    type="number"
+                    step="any"
+                    required
+                    value={editingTrade.risk_amount}
+                    onChange={(e) => setEditingTrade({ ...editingTrade, risk_amount: Number(e.target.value) })}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-white [color-scheme:dark]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-zinc-400 mb-1">RR</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingTrade.rr_ratio}
+                    onChange={(e) => setEditingTrade({ ...editingTrade, rr_ratio: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-white [color-scheme:dark]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-zinc-400 mb-1">PnL $</label>
+                  <input
+                    type="number"
+                    step="any"
+                    required
+                    value={editingTrade.pnl_amount}
+                    onChange={(e) => setEditingTrade({ ...editingTrade, pnl_amount: Number(e.target.value) })}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-white [color-scheme:dark]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-zinc-400 mb-1">Notes</label>
+                <input
+                  type="text"
+                  value={editingTrade.notes || ''}
+                  onChange={(e) => setEditingTrade({ ...editingTrade, notes: e.target.value })}
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-white [color-scheme:dark]"
+                  placeholder="Optional trade notes"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingTrade}
+                className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 py-2.5 font-semibold text-black disabled:opacity-50"
+              >
+                {savingTrade ? 'Saving...' : 'Save Changes'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {profileOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
